@@ -190,4 +190,134 @@ final class RendererPrefetchTests: XCTestCase {
         XCTAssertEqual(renderer.prefetchCache[lastPath]?.quality, .full,
                        "Last image should reach full quality after rapid navigation")
     }
+
+    /// Non-RAW neighbors should be prefetched at full display quality so that
+    /// navigating to them is instant — loadCurrentImage() early-returns instead
+    /// of redundantly re-decoding the same image at a higher resolution.
+    ///
+    /// Before the optimization, prefetch decoded at a capped 2048px and stored
+    /// quality `.prefetch`, forcing a second full-resolution decode on navigation.
+    func testPrefetchProducesFullQualityForNonRawNeighbors() throws {
+        let pathA = createTestPNG(named: "a.png", width: 100, height: 100)
+        let pathB = createTestPNG(named: "b.png", width: 200, height: 200)
+        let pathC = createTestPNG(named: "c.png", width: 150, height: 150)
+
+        let renderer = try makeRenderer(paths: [pathA, pathB, pathC])
+
+        // Load image A — this triggers prefetch of neighbors B (next) and C (prev).
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 2.0)
+
+        XCTAssertEqual(renderer.prefetchCache[pathB]?.quality, .full,
+                       "Non-RAW neighbor B should prefetch at full quality (no re-decode)")
+        XCTAssertEqual(renderer.prefetchCache[pathC]?.quality, .full,
+                       "Non-RAW neighbor C should prefetch at full quality (no re-decode)")
+    }
+
+    /// Navigating to an already-prefetched neighbor must NOT trigger a second
+    /// decode — the displayed texture is the exact object that was prefetched,
+    /// not a freshly decoded replacement.
+    func testNavigatingToPrefetchedNeighborSkipsRedecode() throws {
+        let pathA = createTestPNG(named: "a.png", width: 100, height: 100)
+        let pathB = createTestPNG(named: "b.png", width: 200, height: 200)
+        let pathC = createTestPNG(named: "c.png", width: 150, height: 150)
+
+        let renderer = try makeRenderer(paths: [pathA, pathB, pathC])
+
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 2.0)
+        XCTAssertEqual(renderer.prefetchCache[pathB]?.quality, .full)
+
+        // Capture the prefetched texture object for B.
+        let prefetchedTexB = renderer.prefetchCache[pathB]?.texture
+        XCTAssertNotNil(prefetchedTexB)
+
+        // Navigate to the prefetched neighbor B, then drain long enough for any
+        // background re-decode to have completed and replaced the texture.
+        renderer.imageList.goTo(index: 1)
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 1.0)
+
+        XCTAssertNotNil(renderer.currentTexture, "B should be displayed")
+        // Identity check: if a redundant re-decode had run, it would have produced
+        // a brand-new texture object. Same instance ⇒ the prefetched texture was
+        // reused as-is.
+        XCTAssertTrue(renderer.currentTexture === prefetchedTexB,
+                      "Navigating to a full-quality prefetched image must reuse the prefetched texture, not re-decode")
+    }
+
+    /// Marking prefetched neighbors `.full` is only correct if they are decoded at
+    /// the full display size, not the old 2048px prefetch cap.
+    func testPrefetchDecodesAtDisplaySizeAboveOldCap() throws {
+        let pathA = createTestPNG(named: "a.png", width: 100, height: 100)
+        let pathB = createTestPNG(named: "b.png", width: 4000, height: 1000)
+        let pathC = createTestPNG(named: "c.png", width: 100, height: 100)
+
+        let renderer = try makeRenderer(paths: [pathA, pathB, pathC])
+        renderer.viewportSize = SIMD2(3000, 2000)
+        XCTAssertEqual(renderer.maxDisplayPixelSize, 3000)
+
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 3.0)
+
+        let entryB = try XCTUnwrap(renderer.prefetchCache[pathB])
+        XCTAssertEqual(entryB.quality, .full)
+        XCTAssertEqual(entryB.texture.width, 3000,
+                       "Neighbor should be decoded at maxDisplayPixelSize, not capped at 2048")
+    }
+
+    /// A `.full` neighbor decoded for a small window must be re-decoded after the
+    /// window grows (e.g. entering fullscreen), not shown upscaled forever.
+    func testFullEntryIsRedecodedAfterViewportGrows() throws {
+        let pathA = createTestPNG(named: "a.png", width: 100, height: 100)
+        let pathB = createTestPNG(named: "b.png", width: 3000, height: 2000)
+        let pathC = createTestPNG(named: "c.png", width: 100, height: 100)
+
+        let renderer = try makeRenderer(paths: [pathA, pathB, pathC])
+        renderer.viewportSize = SIMD2(1000, 800)
+
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 2.0)
+        let smallB = try XCTUnwrap(renderer.prefetchCache[pathB])
+        XCTAssertEqual(smallB.texture.width, 1000)
+        XCTAssertEqual(smallB.quality, .full)
+
+        // Window grows.
+        renderer.viewportSize = SIMD2(2500, 2000)
+        XCTAssertFalse(renderer.isDisplayReady(smallB),
+                       "Entry decoded for a smaller viewport must not count as display-ready")
+
+        renderer.imageList.goTo(index: 1)
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 3.0)
+
+        XCTAssertEqual(renderer.currentTexture?.width, 2500,
+                       "Image should be re-decoded at the larger viewport size")
+        XCTAssertEqual(renderer.prefetchCache[pathB]?.texture.width, 2500)
+    }
+
+    /// An image smaller than the decode cap is already at native resolution, so a
+    /// larger viewport must not trigger a pointless re-decode.
+    func testNativeResolutionEntryStaysDisplayReadyAfterViewportGrows() throws {
+        let pathA = createTestPNG(named: "a.png", width: 100, height: 100)
+        let pathB = createTestPNG(named: "b.png", width: 800, height: 600)
+        let pathC = createTestPNG(named: "c.png", width: 100, height: 100)
+
+        let renderer = try makeRenderer(paths: [pathA, pathB, pathC])
+        renderer.viewportSize = SIMD2(1000, 800)
+
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 2.0)
+        let entryB = try XCTUnwrap(renderer.prefetchCache[pathB])
+        XCTAssertEqual(entryB.texture.width, 800)
+
+        renderer.viewportSize = SIMD2(2500, 2000)
+        XCTAssertTrue(renderer.isDisplayReady(entryB))
+
+        renderer.imageList.goTo(index: 1)
+        renderer.loadCurrentImage()
+        drainMainQueue(for: 1.0)
+        XCTAssertTrue(renderer.currentTexture === entryB.texture,
+                      "Native-resolution entry should be reused without re-decoding")
+    }
 }

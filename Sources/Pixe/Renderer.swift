@@ -133,10 +133,6 @@ class Renderer: NSObject, MTKViewDelegate {
         return min(4096, Int(max(viewportSize.x, viewportSize.y)))
     }
 
-    var prefetchDisplayPixelSize: Int {
-        return max(512, min(maxDisplayPixelSize, 2048))
-    }
-
     // Image prefetch cache: path → texture
     enum DisplayTextureQuality {
         case prefetch
@@ -147,6 +143,22 @@ class Renderer: NSObject, MTKViewDelegate {
         let texture: MTLTexture
         let aspect: Float
         let quality: DisplayTextureQuality
+        /// The maxPixelSize cap the texture was decoded with.
+        let decodedMaxPixelSize: Int
+
+        /// True if decoding again at `pixelSize` would not produce a sharper texture:
+        /// either it was decoded with at least that cap, or the image is smaller than
+        /// the cap it was decoded with (already native resolution).
+        func covers(pixelSize: Int) -> Bool {
+            decodedMaxPixelSize >= pixelSize
+                || max(texture.width, texture.height) < decodedMaxPixelSize
+        }
+    }
+
+    /// A cached entry can be shown as final only if it is full quality and was
+    /// decoded large enough for the current viewport (which grows on resize/fullscreen).
+    func isDisplayReady(_ entry: PrefetchEntry) -> Bool {
+        entry.quality == .full && entry.covers(pixelSize: maxDisplayPixelSize)
     }
 
     var prefetchCache: [String: PrefetchEntry] = [:]
