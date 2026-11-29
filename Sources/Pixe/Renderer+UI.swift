@@ -134,6 +134,10 @@ extension Renderer {
             path = imageList.currentPath
         }
         guard let filePath = path else { return }
+        if FileAccess.isRemote(filePath) {
+            showTemporaryInfo("Reveal in Finder is not available for remote images")
+            return
+        }
         NSWorkspace.shared.selectFile(filePath, inFileViewerRootedAtPath: "")
     }
 
@@ -165,6 +169,10 @@ extension Renderer {
         guard index >= 0 && index < imageList.count else { return }
         let path = imageList.allPaths[index]
         guard let window = window else { return }
+        if FileAccess.isRemote(path) {
+            showTemporaryInfo("Delete is disabled for remote images")
+            return
+        }
 
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -231,7 +239,9 @@ extension Renderer {
 
     func copyCurrentImage() {
         guard let path = currentImagePath() else { return }
-        guard let nsImage = NSImage(contentsOfFile: path) else { return }
+        guard let localPath = FileAccess.readableURL(for: path)?.path,
+              let nsImage = NSImage(contentsOfFile: localPath)
+        else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects([nsImage])
@@ -244,6 +254,11 @@ extension Renderer {
         pasteboard.clearContents()
         pasteboard.setString(path, forType: .string)
         showTemporaryInfo("Copied path to clipboard")
+    }
+
+    /// Whether the selected (thumbnail mode) or shown (image mode) image is remote.
+    var isCurrentImageRemote: Bool {
+        currentImagePath().map(FileAccess.isRemote) ?? false
     }
 
     private func currentImagePath() -> String? {

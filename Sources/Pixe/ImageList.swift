@@ -2,11 +2,6 @@ import Foundation
 import ImageIO
 
 class ImageList {
-    private struct FileSignature {
-        let mtime: Double
-        let fileSize: Int64
-    }
-
     private var paths: [String] = []
     private(set) var currentIndex: Int = 0
     private var originalPaths: [String]?
@@ -70,16 +65,27 @@ class ImageList {
 
         for arg in arguments {
             let path: String
-            if arg.hasPrefix("/") || arg.hasPrefix("~") {
-                path = (arg as NSString).expandingTildeInPath
-            } else {
-                path = (fileManager.currentDirectoryPath as NSString).appendingPathComponent(arg)
-            }
-
             var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory) else {
-                fputs("pixe: \(arg): No such file or directory\n", stderr)
+
+            switch RemotePath.resolveArgument(arg) {
+            case .failed:
                 continue
+            case let .directory(remote):
+                path = remote
+                isDirectory = true
+            case let .file(remote):
+                path = remote
+                isDirectory = false
+            case .notRemote:
+                if arg.hasPrefix("/") || arg.hasPrefix("~") {
+                    path = (arg as NSString).expandingTildeInPath
+                } else {
+                    path = (fileManager.currentDirectoryPath as NSString).appendingPathComponent(arg)
+                }
+                guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory) else {
+                    fputs("pixe: \(arg): No such file or directory\n", stderr)
+                    continue
+                }
             }
 
             if isDirectory.boolValue {
@@ -201,7 +207,7 @@ class ImageList {
             // Filter by size constraints on background thread (not main)
             let sizeFiltered: [String]
             if let self = self, self.hasSizeFilter {
-                sizeFiltered = batch.filter { self.meetsSizeFilter($0) }
+                sizeFiltered = self.filterBySize(batch)
             } else {
                 sizeFiltered = batch
             }
@@ -516,7 +522,7 @@ class ImageList {
            let persisted = metadataStore?.cachedExif(
                path: path,
                mtime: signature.mtime,
-               fileSize: signature.fileSize
+               fileSize: signature.size
            )
         {
             exifDateCache[path] = persisted
@@ -530,7 +536,7 @@ class ImageList {
             metadataStore?.upsertExif(
                 path: path,
                 mtime: signature.mtime,
-                fileSize: signature.fileSize,
+                fileSize: signature.size,
                 captureDate: parsedDate
             )
         }
@@ -538,21 +544,11 @@ class ImageList {
     }
 
     private func fileSignature(for path: String) -> FileSignature? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let modDate = attrs[.modificationDate] as? Date,
-              let rawSize = attrs[.size] as? NSNumber
-        else {
-            return nil
-        }
-        return FileSignature(
-            mtime: modDate.timeIntervalSince1970,
-            fileSize: rawSize.int64Value
-        )
+        FileAccess.signature(for: path)
     }
 
     static func readExifCaptureDate(for path: String) -> Date? {
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let source = ImageLoader.imagePropertiesSource(path: path),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         else {
             return nil
@@ -606,12 +602,30 @@ class ImageList {
         ]
     }()
 
+    private func filterBySize(_ batch: [String]) -> [String] {
+        guard batch.contains(where: FileAccess.isRemote) else {
+            return batch.filter { meetsSizeFilter($0) }
+        }
+        // Each uncached remote file costs a round trip for its header, so
+        // check them in parallel. RemoteFetchCache caps concurrent sessions.
+        var keep = [Bool](repeating: false, count: batch.count)
+        keep.withUnsafeMutableBufferPointer { result in
+            DispatchQueue.concurrentPerform(iterations: batch.count) { i in
+                result[i] = meetsSizeFilter(batch[i])
+            }
+        }
+        return zip(batch, keep).filter { $0.1 }.map { $0.0 }
+    }
+
     private func meetsSizeFilter(_ path: String) -> Bool {
         guard hasSizeFilter else { return true }
         // Fast path: check cached dimensions from SQLite
         if let dims = metadataStore?.cachedDimensions(path: path) {
             return checkDimensions(width: dims.width, height: dims.height)
         }
+        // Remote headers cost a network round trip; never do that on the
+        // main thread (startup with cached listing entries).
+        if Thread.isMainThread && FileAccess.isRemote(path) { return true }
         // Slow path: read from file headers, then persist for next time
         guard let dims = ImageLoader.imageDimensions(path: path) else { return true }
         metadataStore?.upsertDimensions(path: path, width: dims.width, height: dims.height)

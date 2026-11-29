@@ -20,6 +20,10 @@ enum ImageDirectoryWalker {
         config: Config,
         emitBatch: @escaping ([String]) -> Void
     ) -> String? {
+        if let remote = RemotePath.parse(rootPath) {
+            let walker = SSHDirectoryWalker()
+            return walker.walk(at: remote, config: config, emitBatch: emitBatch) ? walker.name : nil
+        }
         for strategy in candidateStrategies(for: config.walkStrategy) where strategy.isAvailable {
             if strategy.walk(at: rootPath, config: config, emitBatch: emitBatch) {
                 return strategy.name
@@ -345,6 +349,130 @@ private struct FoundationDirectoryWalker: DirectoryImageWalking {
             emitBatch(batch)
         }
         return true
+    }
+}
+
+/// Lists images on an SSH host with `find`. GNU find also reports mtime and
+/// size in the same pass; BSD and busybox find fall back to names only.
+struct SSHDirectoryWalker {
+    let name = "ssh"
+
+    func walk(at root: RemotePath, config: Config, emitBatch: @escaping ([String]) -> Void) -> Bool {
+        let allowedExtensions = ExtensionMatcher.allowedExtensions(for: config.extensionFilter)
+        if allowedExtensions.isEmpty {
+            return true
+        }
+
+        let rootString = root.string
+        RemoteFileIndex.beginListing(root: rootString)
+        defer { RemoteFileIndex.endListing(root: rootString) }
+
+        let script = Self.listingScript(
+            root: root.path,
+            extensions: allowedExtensions,
+            excludedNames: config.excludedDirNames
+        )
+        let connection = SSHConnection.shared(for: root.host)
+        let pipe = Pipe()
+        guard let process = connection.start(script: script, stdout: pipe) else {
+            return false
+        }
+
+        let base = root.path.hasSuffix("/") ? String(root.path.dropLast()) : root.path
+        let stdout = pipe.fileHandleForReading
+        var record: [UInt8] = []
+        record.reserveCapacity(256)
+        var batch: [String] = []
+        batch.reserveCapacity(1000)
+        var signatures: [(String, FileSignature?)] = []
+        var emittedAny = false
+
+        func flush() {
+            RemoteFileIndex.record(signatures)
+            signatures.removeAll(keepingCapacity: true)
+            emitBatch(batch)
+            emittedAny = true
+            batch.removeAll(keepingCapacity: true)
+        }
+
+        func handleRecord() {
+            defer { record.removeAll(keepingCapacity: true) }
+            guard let text = String(bytes: record, encoding: .utf8),
+                  let (relative, signature) = Self.parseRecord(text)
+            else {
+                return
+            }
+            let path = root.host.name + ":" + base + relative.dropFirst()  // drop the "." of "./"
+            guard config.extensionFilter.accepts(path), !config.isPathExcludedByDir(path) else { return }
+            signatures.append((path, signature))
+            batch.append(path)
+            if batch.count >= (emittedAny ? 1000 : 20) {
+                flush()
+            }
+        }
+
+        while true {
+            let chunk = stdout.availableData
+            if chunk.isEmpty { break }
+            for byte in chunk {
+                if byte == 0 {
+                    handleRecord()
+                } else {
+                    record.append(byte)
+                }
+            }
+        }
+        if !record.isEmpty { handleRecord() }
+        process.waitUntilExit()
+
+        // find exits 1 when some subdirectories were unreadable; the rest of
+        // the listing is still valid.
+        let status = process.terminationStatus
+        guard status == 0 || status == 1 else {
+            if !batch.isEmpty || !signatures.isEmpty { flush() }
+            if status == 3 {
+                fputs("pixe: ssh: \(rootString): not a readable directory\n", stderr)
+            }
+            return emittedAny
+        }
+        if !batch.isEmpty { flush() }
+        return true
+    }
+
+    /// `mtime size ./rel/path` (GNU) or `./rel/path` (other find).
+    static func parseRecord(_ text: String) -> (String, FileSignature?)? {
+        if text.hasPrefix("./") {
+            return (text, nil)
+        }
+        let parts = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[2].hasPrefix("./"),
+              let mtime = Double(parts[0]), let size = Int64(parts[1])
+        else {
+            return nil
+        }
+        return (String(parts[2]), FileSignature(mtime: mtime, size: size))
+    }
+
+    static func listingScript(root: String, extensions: Set<String>, excludedNames: Set<String>) -> String {
+        // Skip hidden entries like the local walkers do. Running from inside
+        // the root keeps the root itself from matching '.?*'.
+        var prune = ["-name '.?*'"]
+        for dir in excludedNames.sorted() {
+            prune.append("-name \(SSHConnection.quote(dir))")
+        }
+        let names = extensions.sorted()
+            .map { "-iname \(SSHConnection.quote("*." + $0))" }
+            .joined(separator: " -o ")
+        let filter = "\\( \(prune.joined(separator: " -o ")) \\) -prune -o -type f \\( \(names) \\)"
+        return """
+        cd -- \(SSHConnection.quote(root)) 2>/dev/null || exit 3
+        if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then
+          exec find . \(filter) -printf '%T@ %s %p\\0'
+        else
+          exec find . \(filter) -print0
+        fi
+
+        """
     }
 }
 

@@ -878,7 +878,9 @@ class InputHandler: NSObject {
     private func buildThumbnailContextMenu(menu: NSMenu, renderer: Renderer) {
         menu.addItem(menuItem("Open", action: #selector(contextOpen), key: "↩"))
         menu.addItem(.separator())
-        menu.addItem(menuItem("Reveal in Finder", action: #selector(contextRevealInFinder), key: "o"))
+        if !renderer.isCurrentImageRemote {
+            menu.addItem(menuItem("Reveal in Finder", action: #selector(contextRevealInFinder), key: "o"))
+        }
         menu.addItem(menuItem("Copy Image", action: #selector(contextCopyImage), key: "y"))
         menu.addItem(menuItem("Copy Path", action: #selector(contextCopyPath), key: "Y"))
         menu.addItem(.separator())
@@ -892,8 +894,10 @@ class InputHandler: NSObject {
         menu.addItem(menuItem("Shuffle", action: #selector(contextShuffle), key: "s"))
         menu.addItem(menuItem("Selection Effect", action: #selector(contextCycleSelectionEffect), key: "b"))
         menu.addItem(.separator())
-        menu.addItem(menuItem("Move to Trash", action: #selector(contextDelete), key: "d"))
-        menu.addItem(.separator())
+        if !renderer.isCurrentImageRemote {
+            menu.addItem(menuItem("Move to Trash", action: #selector(contextDelete), key: "d"))
+            menu.addItem(.separator())
+        }
         menu.addItem(menuItem("Fullscreen", action: #selector(contextFullscreen), key: "f"))
         menu.addItem(menuItem("Quit", action: #selector(contextQuit), key: "q"))
     }
@@ -905,7 +909,9 @@ class InputHandler: NSObject {
             menu.addItem(menuItem("Previous Image", action: #selector(contextPrevImage), key: "p"))
             menu.addItem(.separator())
         }
-        menu.addItem(menuItem("Reveal in Finder", action: #selector(contextRevealInFinder), key: "o"))
+        if !renderer.isCurrentImageRemote {
+            menu.addItem(menuItem("Reveal in Finder", action: #selector(contextRevealInFinder), key: "o"))
+        }
         menu.addItem(menuItem("Copy Image", action: #selector(contextCopyImage), key: "y"))
         menu.addItem(menuItem("Copy Path", action: #selector(contextCopyPath), key: "Y"))
         menu.addItem(menuItem("Image Info", action: #selector(contextToggleImageInfo), key: "i"))
@@ -922,8 +928,10 @@ class InputHandler: NSObject {
             menu.addItem(menuItem("Shuffle", action: #selector(contextShuffle), key: "s"))
             menu.addItem(.separator())
         }
-        menu.addItem(menuItem("Move to Trash", action: #selector(contextDelete), key: "d"))
-        menu.addItem(.separator())
+        if !renderer.isCurrentImageRemote {
+            menu.addItem(menuItem("Move to Trash", action: #selector(contextDelete), key: "d"))
+            menu.addItem(.separator())
+        }
         menu.addItem(menuItem("Fullscreen", action: #selector(contextFullscreen), key: "f"))
         menu.addItem(menuItem("Quit", action: #selector(contextQuit), key: "q"))
     }

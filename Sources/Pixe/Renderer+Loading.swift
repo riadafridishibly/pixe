@@ -26,7 +26,9 @@ extension Renderer {
                 if i % 50 == 0, let self = self, self.aspectPreloadGeneration != generation {
                     return
                 }
-                let dims = cached[path] ?? ImageLoader.imageDimensions(path: path)
+                // Remote files would need a network round trip each; their
+                // aspect arrives with the thumbnail instead.
+                let dims = cached[path] ?? (FileAccess.isRemote(path) ? nil : ImageLoader.imageDimensions(path: path))
                 guard let dims = dims else { continue }
                 let aspect = Float(dims.width) / max(Float(dims.height), 1.0)
                 aspects[start + i] = aspect
