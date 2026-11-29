@@ -226,6 +226,7 @@ class Renderer: NSObject, MTKViewDelegate {
             selectionEffect = effect
         }
         super.init()
+        displayDecodeQueue.setSpecific(key: FileAccess.priorityFetchKey, value: true)
         setupPipeline()
         setupVertexBuffer()
         setupSampler()

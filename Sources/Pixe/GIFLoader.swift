@@ -11,8 +11,9 @@ enum GIFLoader {
     /// Returns nil for single-frame GIFs (treated as static).
     static func loadAnimatedGIF(from path: String, device: MTLDevice, maxPixelSize: Int) -> GIFAnimator? {
         return autoreleasepool { () -> GIFAnimator? in
-            let url = URL(fileURLWithPath: path)
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            guard let url = FileAccess.readableURL(for: path),
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            else { return nil }
 
             let count = CGImageSourceGetCount(source)
             guard count > 1 else { return nil }

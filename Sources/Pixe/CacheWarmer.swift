@@ -21,17 +21,28 @@ enum CacheWarmer {
 
         for arg in config.imageArguments {
             var path: String
-            if arg.hasPrefix("/") || arg.hasPrefix("~") {
-                path = (arg as NSString).expandingTildeInPath
-            } else {
-                path = (fm.currentDirectoryPath as NSString).appendingPathComponent(arg)
-            }
-            path = URL(fileURLWithPath: path).standardized.path
-
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
-                fputs("pixe: warm-cache: \(arg): No such file or directory\n", stderr)
+
+            switch RemotePath.resolveArgument(arg) {
+            case .failed:
                 continue
+            case let .directory(remote):
+                path = remote
+                isDir = true
+            case let .file(remote):
+                path = remote
+            case .notRemote:
+                if arg.hasPrefix("/") || arg.hasPrefix("~") {
+                    path = (arg as NSString).expandingTildeInPath
+                } else {
+                    path = (fm.currentDirectoryPath as NSString).appendingPathComponent(arg)
+                }
+                path = URL(fileURLWithPath: path).standardized.path
+
+                guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+                    fputs("pixe: warm-cache: \(arg): No such file or directory\n", stderr)
+                    continue
+                }
             }
 
             if isDir.boolValue {
@@ -124,12 +135,13 @@ enum CacheWarmer {
         var didFail = false
 
         // Read file attributes once for the entire function
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+        let signature = FileAccess.signature(for: path)
+        if signature == nil && !FileAccess.isRemote(path) {
             progress.recordFailed(path: path)
             return
         }
-        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = signature?.mtime ?? 0
+        let fileSize = signature?.size ?? 0
 
         // 1. Thumbnail
         let cacheKey = ThumbnailCache.cacheKey(for: path, mtime: mtime)

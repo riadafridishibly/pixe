@@ -1,6 +1,8 @@
 import AppKit
 
 let config = Config.parse()
+// Covers exit() as well as NSApp.terminate, which ends in exit().
+atexit { SSHConnection.closeAll() }
 MemoryProfiler.enabled = config.debugMemory
 
 if !config.quiet {

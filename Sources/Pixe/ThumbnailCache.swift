@@ -348,12 +348,7 @@ class ThumbnailCache {
     }
 
     static func fileModTime(_ path: String) -> Double {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let date = attrs[.modificationDate] as? Date
-        else {
-            return 0
-        }
-        return date.timeIntervalSince1970
+        FileAccess.signature(for: path)?.mtime ?? 0
     }
 
     static func sha256(_ string: String) -> String {

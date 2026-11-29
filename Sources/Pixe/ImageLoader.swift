@@ -46,9 +46,9 @@ enum ImageLoader {
         from path: String, device: MTLDevice, commandQueue: MTLCommandQueue, maxPixelSize: Int
     ) -> MTLTexture? {
         return autoreleasepool { () -> MTLTexture? in
-            let url = URL(fileURLWithPath: path)
-
-            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            guard let url = FileAccess.readableURL(for: path),
+                  let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil)
+            else {
                 return nil
             }
 
@@ -107,8 +107,9 @@ enum ImageLoader {
 
     /// Standard image thumbnail: creates a downsampled CGImage using CreateThumbnailFromImageAlways.
     private static func loadThumbnailCGImage(path: String, maxPixelSize: Int) -> CGImage? {
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let url = FileAccess.readableURL(for: path),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        else { return nil }
 
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
@@ -126,8 +127,9 @@ enum ImageLoader {
     private static func loadRawPreviewCGImage(
         path: String, maxPixelSize: Int, minLongSide: Int = 16
     ) -> CGImage? {
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let url = FileAccess.readableURL(for: path),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        else { return nil }
 
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
@@ -395,18 +397,17 @@ enum ImageLoader {
         let filename = (path as NSString).lastPathComponent
         result.append(("File", filename))
 
-        // File size and modification time
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: path) {
-            if let size = attrs[.size] as? UInt64 {
-                result.append(("Size", formatFileSize(size)))
-            }
-            if let modDate = attrs[.modificationDate] as? Date {
-                result.append(("Modified", formatDate(modDate)))
-            }
+        if let remote = RemotePath.parse(path) {
+            result.append(("Host", remote.host.name))
         }
 
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        // File size and modification time
+        if let signature = FileAccess.signature(for: path) {
+            result.append(("Size", formatFileSize(UInt64(max(signature.size, 0)))))
+            result.append(("Modified", formatDate(Date(timeIntervalSince1970: signature.mtime))))
+        }
+
+        guard let source = imagePropertiesSource(path: path) else {
             return result
         }
 
@@ -561,8 +562,7 @@ enum ImageLoader {
     /// Read pixel dimensions from image file headers.
     /// Uses CGImageSource properties — no pixel decoding, very fast (~1ms).
     static func imageDimensions(path: String) -> (width: Int, height: Int)? {
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let source = imagePropertiesSource(path: path),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = properties[kCGImagePropertyPixelWidth] as? Int,
               let h = properties[kCGImagePropertyPixelHeight] as? Int
@@ -586,12 +586,19 @@ enum ImageLoader {
     // MARK: - Utility
 
     static func isImageFile(_ path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        guard let resourceValues = try? url.resourceValues(forKeys: [.contentTypeKey]),
-              let contentType = resourceValues.contentType
-        else {
-            return false
+        FileAccess.isImageFile(path)
+    }
+
+    /// An image source for reading properties (dimensions, EXIF) only. For a
+    /// remote file not yet downloaded, reads just the start of the file.
+    static func imagePropertiesSource(path: String) -> CGImageSource? {
+        if FileAccess.isRemote(path) {
+            if let local = FileAccess.cachedLocalPath(for: path) {
+                return CGImageSourceCreateWithURL(URL(fileURLWithPath: local) as CFURL, nil)
+            }
+            guard let data = FileAccess.headerData(for: path) else { return nil }
+            return CGImageSourceCreateWithData(data as CFData, nil)
         }
-        return contentType.conforms(to: .image)
+        return CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
     }
 }

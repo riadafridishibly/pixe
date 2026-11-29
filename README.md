@@ -19,6 +19,7 @@ Pixe handles thousands of images efficiently with smart memory management, thumb
 - **RAW support** — ARW, CR2, CR3, NEF, RAF, ORF, RW2, DNG, PEF, SRW, X3F (instant embedded preview, full decode in background)
 - **Display-resolution aware loading** — images downsampled to viewport size to keep memory bounded
 - **LRU thumbnail cache** with optional disk persistence (`~/.cache/pixe/thumbs/`)
+- **Remote browsing over SSH** — `pixe host:/photos` lists and views images on any machine you can `ssh` to
 - **Shuffle & slideshow** — randomize order (`s`), auto-advance images (`a`)
 - **Metal rendering** — no Core Image, no MTKTextureLoader, direct texture uploads
 
@@ -137,7 +138,28 @@ pixe --warm-cache ~/Pictures   # Pre-populate cache headlessly
 pixe --shuffle ~/Pictures     # Browse in random order
 pixe --autoplay ~/Pictures    # Slideshow with 3s interval
 pixe --autoplay-interval 5 ~/Pictures # Slideshow with 5s interval
+pixe nas:/srv/photos           # Browse a directory over SSH
+pixe me@nas:Pictures/2024      # Path relative to the remote home
+pixe ssh://me@nas:2222/photos  # Non-default port
 ```
+
+### Remote images (SSH)
+
+A `[user@]host:path` or `ssh://[user@]host[:port]/path` argument is read over
+SSH. pixe runs the `ssh` on your `PATH`, so `~/.ssh/config` aliases, keys,
+ssh-agent and ProxyJump all work. One shared connection is opened per host
+(ControlMaster) and closed when pixe exits.
+
+- Password and host-key prompts appear in the terminal you started pixe
+  from. When pixe has no terminal, only key or agent authentication works.
+- Remote listing uses `find`, which every Unix host has. With GNU find
+  (Linux), modification time and size come from the same pass; on BSD or
+  busybox hosts they are unknown, so `--mtime` sorting falls back to name
+  order and downloaded files are reused only within one run.
+- Images are downloaded on demand into `~/.cache/pixe/remote/` (capped at
+  2 GB, least recently used removed first). Thumbnails go through the normal
+  thumbnail cache, so a second visit is fast.
+- Delete and Reveal in Finder are disabled for remote images.
 
 ## Controls
 
