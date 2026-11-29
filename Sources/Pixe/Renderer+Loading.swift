@@ -74,7 +74,7 @@ extension Renderer {
             resetView()
             updateWindowTitle()
             if let view = window?.contentView as? MTKView { view.needsDisplay = true }
-            if cached.quality == .full {
+            if isDisplayReady(cached) {
                 prefetchAdjacentImages()
                 loadGIFAnimatorIfNeeded(path: path)
                 return
@@ -128,7 +128,10 @@ extension Renderer {
                         if self.prefetchCache[path]?.quality != .full {
                             self.currentTexture = preview
                             self.imageAspect = aspect
-                            self.prefetchCache[path] = PrefetchEntry(texture: preview, aspect: aspect, quality: .prefetch)
+                            self.prefetchCache[path] = PrefetchEntry(
+                                texture: preview, aspect: aspect, quality: .prefetch,
+                                decodedMaxPixelSize: maxPixelSize
+                            )
                             self.resetView()
                             self.updateWindowTitle()
                             self.prefetchAdjacentImages()
@@ -155,7 +158,10 @@ extension Renderer {
                 if let texture = texture {
                     self.currentTexture = texture
                     self.imageAspect = Float(texture.width) / Float(texture.height)
-                    self.prefetchCache[path] = PrefetchEntry(texture: texture, aspect: self.imageAspect, quality: .full)
+                    self.prefetchCache[path] = PrefetchEntry(
+                        texture: texture, aspect: self.imageAspect, quality: .full,
+                        decodedMaxPixelSize: maxPixelSize
+                    )
                     MemoryProfiler.logEvent("display decode done → prefetch [\(self.prefetchCache.count) entries]", device: device)
                 }
                 self.resetView()
@@ -270,11 +276,17 @@ extension Renderer {
 
         let device = self.device
         let commandQueue = self.commandQueue
-        let maxPixelSize = prefetchDisplayPixelSize
+        // Decode neighbors at full display resolution. This makes them
+        // display-ready so navigating to one is instant — no redundant
+        // re-decode at a higher resolution. Memory stays bounded because
+        // prefetchCache only ever keeps current + 2 adjacent entries.
+        let maxPixelSize = maxDisplayPixelSize
 
         for idx in adjacentIndices {
             let path = imageList.allPaths[idx]
-            guard prefetchCache[path] == nil, !prefetchLoading.contains(path) else { continue }
+            // Re-prefetch entries decoded for a smaller viewport (window grew since).
+            if let entry = prefetchCache[path], entry.covers(pixelSize: maxPixelSize) { continue }
+            guard !prefetchLoading.contains(path) else { continue }
             prefetchLoading.insert(path)
 
             prefetchDecodeQueue.async { [weak self] in
@@ -341,19 +353,25 @@ extension Renderer {
                         return
                     }
                     guard self.currentAndAdjacentPaths().contains(path) else { return }
-                    self.prefetchCache[path] = PrefetchEntry(texture: tex, aspect: aspect, quality: .prefetch)
+
+                    // Non-RAW files are decoded at full display resolution above, so
+                    // the prefetched texture is already display-ready — mark it .full
+                    // so loadCurrentImage() early-returns and skips the wasteful second
+                    // decode. RAW keeps .prefetch because loadDisplayTexture only returns
+                    // the embedded JPEG preview; the full demosaic upgrade (stage 2 in
+                    // loadCurrentImage) must still run for true RAW quality.
+                    let quality: DisplayTextureQuality =
+                        ImageLoader.isRawFile(path) ? .prefetch : .full
+                    self.prefetchCache[path] = PrefetchEntry(
+                        texture: tex, aspect: aspect, quality: quality,
+                        decodedMaxPixelSize: maxPixelSize
+                    )
 
                     // If user navigated to this image while prefetch was in-flight,
-                    // promote the prefetched texture immediately.
+                    // loadCurrentImage() promotes the cached texture. For a display-ready
+                    // entry it then early-returns (GIF loading + next prefetch round);
+                    // otherwise (RAW, or viewport grew mid-decode) it starts the upgrade.
                     guard self.imageList.currentPath == path else { return }
-                    self.currentTexture = tex
-                    self.imageAspect = aspect
-                    self.resetView()
-                    self.updateWindowTitle()
-                    if let view = self.window?.contentView as? MTKView {
-                        view.needsDisplay = true
-                    }
-                    // Upgrade this prefetched texture to full display quality in background.
                     self.loadCurrentImage()
                 }
             }
