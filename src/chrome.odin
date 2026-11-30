@@ -37,6 +37,7 @@ DRAWER_W :: 320
 DRAWER_PAD :: 20
 DRAWER_SLIDE :: 0.22 // seconds
 DRAWER_LABEL_W :: 104
+COPIED_SHOWN :: 1500 * time.Millisecond // how long Copy link reads "Copied"
 
 CHROME_BG :: clay.Color{0.08, 0.08, 0.09, 0.62}
 CHROME_HOVER :: clay.Color{0.2, 0.2, 0.21, 0.8}
@@ -53,6 +54,7 @@ Chrome_Hit :: enum u8 {
 	Info,
 	Close,
 	Maps,
+	Copy_Link,
 	Control, // a control that does nothing when clicked, like the lone RAW tag
 	Drawer,
 }
@@ -63,7 +65,8 @@ Chrome_Hit :: enum u8 {
 HIT_IDS := [Chrome_Hit]string {
 	.None    = "",
 	.Close   = "close",
-	.Maps    = "maps",
+	.Maps      = "maps",
+	.Copy_Link = "copy_link",
 	.Back    = "back",
 	.Jpeg    = "jpeg",
 	.Raw     = "raw",
@@ -82,6 +85,7 @@ Chrome :: struct {
 	moved_at:  time.Tick,
 	hover:     Chrome_Hit,
 	scroll:    [2]f32, // drawer scroll since the last layout, points
+	copied_at: time.Tick, // when Copy link was clicked; zero once "Copied" is gone
 	// The shown file's size and date, read when it changes.
 	stat_path: string,
 	stat:      library.Stat,
@@ -122,6 +126,11 @@ chrome_step :: proc(v: ^Viewer, dt: f32) {
 	if c.drawer < open do c.drawer = min(open, c.drawer + dt / DRAWER_SLIDE)
 	else if c.drawer > open do c.drawer = max(open, c.drawer - dt / DRAWER_SLIDE)
 	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
+	// The idle loop wakes often enough for this to go back within 250 ms.
+	if c.copied_at != {} && time.tick_since(c.copied_at) >= COPIED_SHOWN {
+		c.copied_at = {}
+		v.dirty = true
+	}
 }
 
 // What the pointer is over in the last layout. Controls fading in or out
@@ -172,8 +181,17 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 		chrome_toggle_info(v)
 	case .Close:
 		chrome_toggle_info(v)
-	case .Maps:
-		if s, ok := &v.slots[id_at(v, v.cur)]; ok && s.exif.has_gps do open_maps(s.exif.lat, s.exif.lon)
+	case .Maps, .Copy_Link:
+		s, ok := &v.slots[id_at(v, v.cur)]
+		if !ok || !s.exif.has_gps do break
+		url := maps_url(s.exif.lat, s.exif.lon)
+		if hit == .Maps {
+			if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
+		} else if SDL.SetClipboardText(url) {
+			c.copied_at = time.tick_now()
+		} else {
+			log.warnf("can't copy to the clipboard: %s", SDL.GetError())
+		}
 	case .Control, .Drawer:
 	}
 	v.dirty = true
@@ -574,33 +592,36 @@ layout_camera :: proc(v: ^Viewer, e: ^decode.Exif, a: f32) {
 	if !e.has_gps do return
 	coords := fmt.tprintf("%.5f° %s, %.5f° %s", abs(e.lat), "N" if e.lat >= 0 else "S", abs(e.lon), "E" if e.lon >= 0 else "W")
 	layout_rows([]Info_Row{{"Location", coords}}, a)
-	hover := v.chrome.hover == .Maps
-	if clay.UI()({layout = {padding = {left = DRAWER_LABEL_W + 8, top = 4}}}) {
-		if clay.UI()({
-			id = clay.ID("maps"),
-			layout = {
-				sizing = {height = clay.SizingFixed(32)},
-				padding = {left = 10, right = 14},
-				childGap = 6,
-				childAlignment = {y = .Center},
-			},
-			backgroundColor = fade({1, 1, 1, 0.16} if hover else {1, 1, 1, 0.08}, a),
-			cornerRadius = clay.CornerRadiusAll(16),
-		}) {
-			icon(.Map_Pin, 15, fade(ui.FG, a))
-			clay.Text("Open in Maps", text_cfg(13, fade(ui.FG, a)))
-		}
+	copied := v.chrome.copied_at != {}
+	if clay.UI()({layout = {padding = {top = 6}, childGap = 8}}) {
+		link_button(v, "maps", .Maps, .Map_Pin, "Google Maps", a)
+		link_button(v, "copy_link", .Copy_Link, .Check if copied else .Copy, "Copied" if copied else "Copy link", a)
 	}
 }
 
 @(private = "file")
-open_maps :: proc(lat, lon: f64) {
-	when ODIN_OS == .Darwin {
-		url := fmt.ctprintf("https://maps.apple.com/?ll=%.6f,%.6f&q=%.6f,%.6f", lat, lon, lat, lon)
-	} else {
-		url := fmt.ctprintf("https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lon)
+link_button :: proc(v: ^Viewer, id: string, hit: Chrome_Hit, which: ui.Icon, label: string, a: f32) {
+	hover := v.chrome.hover == hit
+	if clay.UI()({
+		id = clay.ID(id),
+		layout = {
+			sizing = {height = clay.SizingFixed(32)},
+			padding = {left = 10, right = 14},
+			childGap = 6,
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = fade({1, 1, 1, 0.16} if hover else {1, 1, 1, 0.08}, a),
+		cornerRadius = clay.CornerRadiusAll(16),
+	}) {
+		icon(which, 15, fade(ui.FG, a))
+		clay.TextDynamic(label, text_cfg(13, fade(ui.FG, a)))
 	}
-	if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
+}
+
+// A Google Maps link to a point, which works in any browser.
+@(private = "file")
+maps_url :: proc(lat, lon: f64) -> cstring {
+	return fmt.ctprintf("https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lon)
 }
 
 // "Sony ILCE-6400" from "SONY" and "ILCE-6400"; "Canon EOS R5" from "Canon"
