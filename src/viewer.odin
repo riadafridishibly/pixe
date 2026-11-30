@@ -17,9 +17,9 @@ import "platform"
 import "ui"
 import SDL "vendor:sdl3"
 
-// Image mode with the swipe strip. This ports the momentum and spring logic
+// Image mode with the swipe strip. The momentum and spring logic is ported
 // from Renderer+Navigation.swift and the gesture handling from
-// InputHandler.handleImageScroll so the two can be compared side by side.
+// InputHandler.handleImageScroll in the Swift app (on the main branch).
 //
 // Positions (cur, offsets in the strip) index the sorted view of the library;
 // textures are kept by entry id, which survives the list being re-sorted when

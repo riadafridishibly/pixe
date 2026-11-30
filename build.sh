@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Builds the Odin rewrite (v2). The Swift app still builds with `swift build`.
+# Builds pixe.
 #
-#   ./build.sh            release build -> build/pixe
-#   ./build.sh debug      debug build with SDL_GPU validation
-#   ./build.sh run ARGS   release build, then run it
-#   ./build.sh test       run the package tests
+#   ./build.sh                release build -> build/pixe
+#   ./build.sh debug          debug build with SDL_GPU validation
+#   ./build.sh run ARGS       release build, then run it
+#   ./build.sh test           run the package tests
+#   ./build.sh install [DIR]  release build, then copy it to DIR (default ~/.local/bin)
+#   ./build.sh uninstall [DIR]
 #
 # Needs odin, SDL3, libjpeg-turbo and lcms2. On macOS:
 #   brew install odin sdl3 jpeg-turbo little-cms2
@@ -15,6 +17,15 @@ cd "$(dirname "$0")"
 mode=${1:-release}
 [[ $# -gt 0 ]] && shift
 
+if [[ $mode == install || $mode == uninstall ]]; then
+	dir=${1:-$HOME/.local/bin}
+	if [[ $mode == uninstall ]]; then
+		rm -f "$dir/pixe"
+		echo "removed $dir/pixe"
+		exit
+	fi
+fi
+
 prefix=${PIXE_PREFIX:-}
 if [[ -z $prefix && $(uname) == Darwin ]]; then
 	prefix=$(brew --prefix 2>/dev/null || echo /opt/homebrew)
@@ -24,7 +35,7 @@ flags=(-vet -strict-style)
 [[ -n $prefix ]] && flags+=("-extra-linker-flags:-L$prefix/lib -Wl,-rpath,$prefix/lib")
 case $mode in
 	debug | test) flags+=(-debug -o:none) ;;
-	release | run) flags+=(-o:speed) ;;
+	release | run | install) flags+=(-o:speed) ;;
 	*) echo "unknown mode $mode" >&2; exit 2 ;;
 esac
 
@@ -37,6 +48,15 @@ if [[ $mode == test ]]; then
 fi
 odin build src -out:build/pixe "${flags[@]}"
 
-if [[ $mode == run ]]; then
-	exec build/pixe "$@"
-fi
+case $mode in
+	run) exec build/pixe "$@" ;;
+	install)
+		mkdir -p "$dir"
+		install -m 755 build/pixe "$dir/pixe"
+		echo "installed $dir/pixe"
+		case ":$PATH:" in
+			*":$dir:"*) ;;
+			*) echo "note: $dir is not on your PATH" ;;
+		esac
+		;;
+esac
