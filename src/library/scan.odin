@@ -93,20 +93,49 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 		s.skip_name = s.list.entries[s.start_id].name
 		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), false, int(id), true, false})
 	} else {
+		// Arguments may overlap: the same folder twice, under two spellings, a
+		// folder inside another, an image inside a folder. An argument that
+		// the walk of a folder argument reaches anyway is left out.
+		Folder_Arg :: struct {
+			path, real: string,
+		}
+		folders := make([dynamic]Folder_Arg, context.temp_allocator)
+		for arg in args do if os.is_directory(arg) do append(&folders, Folder_Arg{arg, real_path(arg)})
+		reached :: proc(folders: []Folder_Arg, real: string, recursive: bool) -> bool {
+			for f in folders do if walk_reaches(f.real, real, recursive) do return true
+			return false
+		}
+		next_folder: for f, i in folders {
+			for g, j in folders {
+				if i == j || !walk_reaches(g.real, f.real, recursive) do continue
+				// Of two equal folders, the first stays.
+				if g.real != f.real || j < i do continue next_folder
+			}
+			append(&s.queue, Dir_Job{strings.clone(clean_dir(f.path)), recursive, -1, false, false})
+		}
+
 		// Image arguments are grouped by folder so RAW+JPEG pairs among them
 		// fold together, as they do in a scanned folder.
 		file_dirs := make(map[string]u32, allocator = context.temp_allocator)
 		files := make(map[u32][dynamic]Found, allocator = context.temp_allocator)
+		seen := make(map[string]bool, allocator = context.temp_allocator) // real paths of image arguments
 		for arg in args {
-			if os.is_directory(arg) {
-				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), recursive, -1, false, false})
-			} else if is_supported(arg) {
+			if !os.is_directory(arg) && is_supported(arg) {
 				dir, name := filepath.split(arg)
 				dir = clean_dir(dir)
-				id, found := file_dirs[dir]
+				real_dir := real_path(dir)
+				if real_dir != "" {
+					// The walk leaves out hidden files.
+					if name[0] != '.' && reached(folders[:], real_dir, recursive) do continue
+					key := join(real_dir, name, context.temp_allocator)
+					if key in seen do continue
+					seen[key] = true
+				}
+				group := real_dir if real_dir != "" else dir
+				id, found := file_dirs[group]
 				if !found {
 					id = list_add_dir(&s.list, dir)
-					file_dirs[dir] = id
+					file_dirs[group] = id
 					files[id] = make([dynamic]Found, context.temp_allocator)
 				}
 				append(&files[id], Found{name = name, stat = stat_file(arg)})
@@ -222,13 +251,48 @@ CACHE_TAG_SIGNATURE :: "Signature: 8a477f597d28d172789f06886806bc55"
 // the walk should leave out.
 @(private)
 is_cache_tag :: proc(job: Dir_Job, name: string) -> bool {
-	if !job.found || name != CACHE_TAG do return false
-	f, err := os.open(join(job.path, name, context.temp_allocator))
+	return job.found && name == CACHE_TAG && has_cache_tag(job.path)
+}
+
+@(private = "file")
+has_cache_tag :: proc(dir: string) -> bool {
+	f, err := os.open(join(dir, CACHE_TAG, context.temp_allocator))
 	if err != nil do return false
 	defer os.close(f)
 	buf: [len(CACHE_TAG_SIGNATURE)]u8
 	n, _ := os.read(f, buf[:])
 	return string(buf[:n]) == CACHE_TAG_SIGNATURE
+}
+
+// Absolute, with links resolved where the platform does (not on Windows),
+// in the temp allocator; "" if the path can't be resolved.
+@(private = "file")
+real_path :: proc(path: string) -> string {
+	p, err := os.get_absolute_path(path, context.temp_allocator)
+	return clean_dir(p) if err == nil else ""
+}
+
+// Whether walking the folder argument `root` lists the folder `dir`, both
+// real paths: it is `root`, or, in a recursive walk, a folder under it that
+// the walk doesn't leave out as hidden or as a cache.
+@(private = "file")
+walk_reaches :: proc(root, dir: string, recursive: bool) -> bool {
+	if root == "" || dir == "" do return false
+	if dir == root do return true
+	if !recursive || !strings.has_prefix(dir, root) do return false
+	rest := dir[len(root):]
+	if root[len(root) - 1] != filepath.SEPARATOR {
+		if rest[0] != filepath.SEPARATOR do return false // "/a/bc" isn't under "/a/b"
+		rest = rest[1:]
+	}
+	at := root
+	for part in strings.split_iterator(&rest, filepath.SEPARATOR_STRING) {
+		if part == "" do continue
+		if part[0] == '.' do return false
+		at = join(at, part, context.temp_allocator)
+		if has_cache_tag(at) do return false
+	}
+	return true
 }
 
 // Drops what read_dir collected for a folder that turned out to be a cache.
