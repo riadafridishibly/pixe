@@ -110,6 +110,7 @@ Viewer :: struct {
 	dirty:         bool,
 	view:          View,
 	gesture:       Scroll_Gesture,
+	pinch_mode:    Mode, // the mode a pinch began in; it only applies there
 	watchdog:      Watchdog,
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
@@ -363,14 +364,16 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .MOUSE_MOTION:
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
+		v.pinch_mode = v.mode
 		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
+		if v.mode != v.pinch_mode do break
 		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
 		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
-		if v.mode == .Image do pinch_end(v)
+		if v.mode == .Image && v.pinch_mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {
 			m := SDL.GetModState()

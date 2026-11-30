@@ -113,8 +113,10 @@ known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
 
 // ---- modes ----
 
+// Whether image mode can go back to the grid: always for a folder or a list,
+// and for a single file argument once its folder turns out to hold others.
 can_show_grid :: proc(v: ^Viewer) -> bool {
-	return !v.scanning && v.n > 1
+	return !v.scanning && (v.n > 1 || v.n == 1 && v.scan.start_id < 0)
 }
 
 enter_grid :: proc(v: ^Viewer) {
@@ -358,9 +360,11 @@ move_page :: proc(v: ^Viewer, dir: int) {
 
 // Returns false to quit.
 grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
+	if key == .ESCAPE || key == .Q do return false
+	// Nothing to move through while the scan runs or when it found nothing.
+	if v.scanning || v.n == 0 do return true
+	if v.grid.dirty do grid_relayout(v)
 	#partial switch key {
-	case .ESCAPE, .Q:
-		return false
 	case .RETURN, .KP_ENTER:
 		enter_image(v, v.cur)
 	case .LEFT, .H:
@@ -473,7 +477,13 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 			g.logged[r.id] = true
 			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
 		}
-		g.thumbs[r.id] = {err = r.err, max_px = r.max_px}
+		if old, had := &g.thumbs[r.id]; had && old.tex.handle != nil {
+			// A larger decode failed: keep showing the smaller one, and
+			// don't ask again.
+			old.err = r.err
+		} else {
+			g.thumbs[r.id] = {err = r.err, max_px = r.max_px}
+		}
 		v.dirty = true
 		return false
 	}

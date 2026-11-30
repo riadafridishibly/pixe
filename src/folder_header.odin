@@ -197,7 +197,7 @@ layout_crumbs :: proc(t: ^ui.Text, x, baseline: f32, crumbs: []string, size, max
 	}
 	for s, i in shown {
 		last := i == len(shown) - 1
-		name := ui.fit_right(t, s, size, max_w - (cx - x), .Medium) if last && s != HOME_CRUMB else s
+		name := ui.fit_right(t, s, size, max_w - (cx - x) - (sep_w if trailing else 0), .Medium) if last && s != HOME_CRUMB else s
 		cx += layout_segment(t, cx, baseline, name, size, .Medium, c)
 		if !last || trailing do cx += layout_segment(t, cx, baseline, CRUMB_SEPARATOR, size, .Medium, faint)
 	}
@@ -213,6 +213,10 @@ pinned_header :: proc(v: ^Viewer) -> (si: int, y, alpha: f32, ok: bool) {
 	if !g.folders || len(f.blocks) == 0 || v.list == nil do return
 	b := f.blocks[feed.block_at(f, g.scroll)]
 	si = b.index if b.kind == .Header else f.rows[b.index].section
+	// In the gap above a header, block_at already gives that header; the
+	// section above is still the one being read.
+	if b.kind == .Header && b.y > g.scroll do si -= 1
+	if si < 0 do return
 	// The bottom of the section's own header, in view points.
 	header_end := f.rows[f.row_of[f.sections[si].first]].y - g.scroll
 	if header_end >= 0 do return
