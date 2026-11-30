@@ -526,24 +526,48 @@ slot_distance :: proc(v: ^Viewer, left, right: f32) -> f32 {
 	return ndc_width(v, left) / 2 + gap + ndc_width(v, right) / 2
 }
 
-// Moves the current index when the strip has scrolled past `threshold` of
-// the distance to a neighbor, keeping the picture where it is on screen.
+// Moves the current index while the strip has scrolled past the midpoint
+// to a neighbor, keeping the picture where it is on screen. The midpoint is
+// the same point seen from either side, so this can't flip back and forth;
+// the step cap is a backstop so a bad offset can't freeze the app.
 @(private = "file")
-cross_boundaries :: proc(v: ^Viewer, threshold: f32) {
+cross_boundaries :: proc(v: ^Viewer) {
 	if v.n < 2 do return
-	for {
+	for _ in 0 ..< 64 {
 		if v.offset > 0 {
 			d := slot_distance(v, aspect_of(v, wrap(v, v.cur - 1)), aspect_of(v, v.cur))
-			if v.offset <= d * threshold do return
+			if v.offset <= d / 2 do return
 			go(v, -1)
 			v.offset -= d
 		} else if v.offset < 0 {
 			d := slot_distance(v, aspect_of(v, v.cur), aspect_of(v, wrap(v, v.cur + 1)))
-			if -v.offset <= d * threshold do return
+			if -v.offset <= d / 2 do return
 			go(v, 1)
 			v.offset += d
 		} else {
 			return
+		}
+	}
+}
+
+// When momentum runs out, a neighbor more than 40% of the way in wins, so a
+// slow flick that nearly made it doesn't spring back. One step at most, as
+// in Renderer.snapToNearestIfClose: a loop would bounce between the two
+// images, since 40% from one side is 60% from the other.
+@(private = "file")
+snap_to_nearest :: proc(v: ^Viewer) {
+	if v.n < 2 do return
+	if v.offset > 0 {
+		d := slot_distance(v, aspect_of(v, wrap(v, v.cur - 1)), aspect_of(v, v.cur))
+		if v.offset > d * 0.4 {
+			go(v, -1)
+			v.offset -= d
+		}
+	} else if v.offset < 0 {
+		d := slot_distance(v, aspect_of(v, v.cur), aspect_of(v, wrap(v, v.cur + 1)))
+		if -v.offset > d * 0.4 {
+			go(v, 1)
+			v.offset += d
 		}
 	}
 }
@@ -624,7 +648,7 @@ on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 		if v.locked && v.horizontal {
 			anim.tracker_add(&v.tracker, se.time, dx)
 			v.offset += dx
-			cross_boundaries(v, 0.5)
+			cross_boundaries(v)
 			v.dirty = true
 		}
 	case .None:
@@ -693,10 +717,10 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 	case .Momentum:
 		v.offset += v.velocity * dt
 		v.velocity = anim.friction(v.velocity, dt)
-		cross_boundaries(v, 0.5)
+		cross_boundaries(v)
 		if abs(v.velocity) < 0.5 {
 			v.state = .Settling // one way: never back to momentum
-			cross_boundaries(v, 0.4)
+			snap_to_nearest(v)
 		}
 	case .Settling:
 		anim.spring_step(&v.offset, &v.velocity, dt)
