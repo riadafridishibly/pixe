@@ -275,11 +275,18 @@ pan_wheel :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 	pan_by(v, d * (v.pix_w / v.pts_w if se.precise else PAN_PER_WHEEL_LINE * v.pix_h))
 }
 
-// Cmd + scroll. Uses the device direction, so rolling a wheel away or
-// pushing two fingers up zooms in whether or not scrolling is "natural".
+// Cmd + scroll.
 zoom_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
-	dy := -se.dy if se.inverted else se.dy
-	zoom_at_pointer(v, math.exp(dy * (ZOOM_PER_POINT if se.precise else ZOOM_PER_WHEEL_LINE)))
+	zoom_at_pointer(v, math.exp(zoom_dy(se) * (ZOOM_PER_POINT if se.precise else ZOOM_PER_WHEEL_LINE)))
+}
+
+// Scroll for zooming, positive to zoom in. A trackpad uses the device
+// direction, so pushing two fingers up zooms in whether or not scrolling is
+// "natural". A notched wheel zooms in when it scrolls up, as in browsers:
+// tools such as Scroll Reverser flip a mouse's deltas without changing the
+// event's natural-scrolling flag, so its device direction can't be trusted.
+zoom_dy :: proc(se: platform.Scroll_Event) -> f32 {
+	return -se.dy if se.precise && se.inverted else se.dy
 }
 
 // Quarter turns clockwise (negative: counter-clockwise), turning the

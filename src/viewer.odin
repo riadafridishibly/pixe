@@ -454,7 +454,8 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LCTRL, .RCTRL} != {} do mods += {.Ctrl}
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
-			on_scroll(v, {dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED})
+			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
+			if !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true

@@ -118,10 +118,13 @@ chrome_step :: proc(v: ^Viewer, dt: f32) {
 	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
 }
 
+// What the pointer is over in the last layout. Controls fading in or out
+// count for hovering, which brings them back, but only take clicks once
+// they are mostly visible, so a click on the image isn't lost to them.
 @(private = "file")
 hit_test :: proc(v: ^Viewer, down: bool) -> Chrome_Hit {
 	c := &v.chrome
-	if v.mode != .Image || (c.alpha <= 0.05 && c.drawer == 0) do return .None
+	if v.mode != .Image || !c.inside || max(c.alpha, c.drawer) <= (0.5 if down else 0.05) do return .None
 	ui.layer_pointer(&c.layer, c.pointer, down)
 	for id, hit in HIT_IDS {
 		if hit == .None do continue
@@ -150,6 +153,7 @@ chrome_leave :: proc(v: ^Viewer) {
 chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 	c := &v.chrome
 	c.pointer = {x, y}
+	c.inside = true
 	hit := hit_test(v, true)
 	switch hit {
 	case .None:
@@ -157,7 +161,7 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 	case .Back:
 		if can_show_grid(v) do enter_grid(v)
 	case .Jpeg, .Raw:
-		set_raw_mode(v, hit == .Raw)
+		if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, hit == .Raw)
 	case .Info:
 		chrome_toggle_info(v)
 	case .Close:
@@ -170,9 +174,19 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 
 chrome_toggle_info :: proc(v: ^Viewer) {
 	v.chrome.info_open = !v.chrome.info_open
-	v.chrome.hover = .None // until the pointer moves over the new layout
 	v.chrome.moved_at = time.tick_now()
 	v.dirty = true
+}
+
+// Leaving image mode: the drawer closes, and the controls start hidden
+// next time unless the mouse moves.
+chrome_reset :: proc(v: ^Viewer) {
+	c := &v.chrome
+	c.info_open = false
+	c.drawer = 0
+	c.alpha = 0
+	c.hover = .None
+	c.moved_at = {}
 }
 
 // Takes scroll events over the open drawer. Returns whether it did.
@@ -217,6 +231,7 @@ layout_chrome :: proc(v: ^Viewer) {
 	c := &v.chrome
 	if c.alpha <= 0 && c.drawer <= 0 {
 		c.scroll = {}
+		c.hover = .None
 		return
 	}
 	scale := v.pix_w / v.pts_w
@@ -248,6 +263,12 @@ layout_chrome :: proc(v: ^Viewer) {
 		if c.drawer > 0 do layout_drawer(v, slide)
 	}
 	ui.layer_end(&c.layer)
+	// The layout moved under a still pointer (the drawer sliding in, a
+	// control appearing): hover follows without waiting for motion.
+	if hover := hit_test(v, false); hover != c.hover {
+		c.hover = hover
+		v.dirty = true
+	}
 }
 
 @(private = "file")
@@ -336,7 +357,8 @@ layout_switch :: proc(v: ^Viewer) {
 			}
 		}
 		if pair do segment(v, "jpeg", "JPEG", .Jpeg, !raw, true)
-		segment(v, "raw", "RAW", .Raw, raw && pair, pair)
+		// A lone RAW's tag isn't a switch: its id isn't one hit_test knows.
+		segment(v, "raw" if pair else "raw_tag", "RAW", .Raw, raw && pair, pair)
 	}
 }
 
@@ -436,7 +458,8 @@ layout_info :: proc(v: ^Viewer, a: f32) {
 	path, raw := source_of(v, id, context.temp_allocator)
 	name := filepath.base(path)
 	dir := filepath.dir(path)
-	if home := os.get_env("HOME", context.temp_allocator); home != "" && under(dir, home) {
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	if home != "" && under(dir, home) {
 		dir = strings.concatenate({"~", dir[len(home):]}, context.temp_allocator)
 	}
 
