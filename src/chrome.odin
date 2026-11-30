@@ -2,17 +2,21 @@ package main
 
 import "core:c/libc"
 import "core:fmt"
+import "core:log"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "clay"
+import "decode"
 import "gfx"
 import "library"
 import "platform"
 import "ui"
+import SDL "vendor:sdl3"
 
 // Image mode controls, laid out with Clay: a back button to the library on
 // the left; on the right the JPEG | RAW switch and an (i) button that slides
@@ -32,7 +36,8 @@ CHROME_FADE_OUT :: 0.4
 DRAWER_W :: 320
 DRAWER_PAD :: 20
 DRAWER_SLIDE :: 0.22 // seconds
-DRAWER_LABEL_W :: 92
+DRAWER_LABEL_W :: 104
+COPIED_SHOWN :: 1500 * time.Millisecond // how long a copy button reads "Copied" or "Can't copy"
 
 CHROME_BG :: clay.Color{0.08, 0.08, 0.09, 0.62}
 CHROME_HOVER :: clay.Color{0.2, 0.2, 0.21, 0.8}
@@ -48,6 +53,10 @@ Chrome_Hit :: enum u8 {
 	Raw,
 	Info,
 	Close,
+	Maps,
+	Copy_Link,
+	Copy_Image,
+	Copy_Path,
 	Control, // a control that does nothing when clicked, like the lone RAW tag
 	Drawer,
 }
@@ -58,6 +67,10 @@ Chrome_Hit :: enum u8 {
 HIT_IDS := [Chrome_Hit]string {
 	.None    = "",
 	.Close   = "close",
+	.Maps      = "maps",
+	.Copy_Link  = "copy_link",
+	.Copy_Image = "copy_image",
+	.Copy_Path  = "copy_path",
 	.Back    = "back",
 	.Jpeg    = "jpeg",
 	.Raw     = "raw",
@@ -76,6 +89,10 @@ Chrome :: struct {
 	moved_at:  time.Tick,
 	hover:     Chrome_Hit,
 	scroll:    [2]f32, // drawer scroll since the last layout, points
+	copy_job:  ^Copy_Job, // Copy image running
+	done_hit:  Chrome_Hit, // the copy button showing how its copy went
+	done_ok:   bool,
+	done_at:   time.Tick,
 	// The shown file's size and date, read when it changes.
 	stat_path: string,
 	stat:      library.Stat,
@@ -116,6 +133,18 @@ chrome_step :: proc(v: ^Viewer, dt: f32) {
 	if c.drawer < open do c.drawer = min(open, c.drawer + dt / DRAWER_SLIDE)
 	else if c.drawer > open do c.drawer = max(open, c.drawer - dt / DRAWER_SLIDE)
 	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
+	copy_poll(v)
+	// The idle loop wakes often enough for this to go back within 250 ms.
+	if c.done_hit != .None && time.tick_since(c.done_at) >= COPIED_SHOWN {
+		c.done_hit = .None
+		v.dirty = true
+	}
+}
+
+// Shows "Copied" (or "Can't copy") on a copy button for a moment.
+chrome_copy_done :: proc(v: ^Viewer, hit: Chrome_Hit, ok: bool) {
+	v.chrome.done_hit, v.chrome.done_ok, v.chrome.done_at = hit, ok, time.tick_now()
+	v.dirty = true
 }
 
 // What the pointer is over in the last layout. Controls fading in or out
@@ -166,6 +195,21 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 		chrome_toggle_info(v)
 	case .Close:
 		chrome_toggle_info(v)
+	case .Maps, .Copy_Link:
+		s, ok := &v.slots[id_at(v, v.cur)]
+		if !ok || !s.exif.has_gps do break
+		url := maps_url(s.exif.lat, s.exif.lon)
+		if hit == .Maps {
+			if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
+		} else {
+			ok = SDL.SetClipboardText(url)
+			if !ok do log.warnf("can't copy to the clipboard: %s", SDL.GetError())
+			chrome_copy_done(v, .Copy_Link, ok)
+		}
+	case .Copy_Image:
+		copy_image(v)
+	case .Copy_Path:
+		copy_path(v)
 	case .Control, .Drawer:
 	}
 	v.dirty = true
@@ -465,9 +509,11 @@ layout_info :: proc(v: ^Viewer, a: f32) {
 
 	clay.TextDynamic(fit(t, name, 16, .Semibold, scale, false), text_cfg(16, fade(ui.FG, a), .Semibold))
 	clay.TextDynamic(fit(t, dir, 13, .Regular, scale, true), text_cfg(13, fade(ui.DIM, a), .Regular))
-	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(12)}}}) {}
-	if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(1)}}, backgroundColor = fade(ui.RULE, a)}) {}
-	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(8)}}}) {}
+	if clay.UI()({layout = {padding = {top = 10}, childGap = 8}}) {
+		copy_button(v, "copy_image", .Copy_Image, "Copy image", a)
+		copy_button(v, "copy_path", .Copy_Path, "Copy path", a)
+	}
+	rule(a)
 
 	rows: [dynamic]Info_Row
 	rows.allocator = context.temp_allocator
@@ -503,6 +549,13 @@ layout_info :: proc(v: ^Viewer, a: f32) {
 	total := fmt.tprint(v.n) if !v.scanning else "…"
 	append(&rows, Info_Row{"Position", fmt.tprintf("%d of %s", v.cur + 1, total)})
 
+	layout_rows(rows[:], a)
+	if loaded && s.has_exif do layout_camera(v, &s.exif, a)
+}
+
+// A label column and a value column, which wraps at spaces.
+@(private = "file")
+layout_rows :: proc(rows: []Info_Row, a: f32) {
 	for r in rows {
 		if clay.UI()({
 			layout = {sizing = {width = clay.SizingGrow({})}, padding = {top = 5, bottom = 5}, childGap = 8},
@@ -515,6 +568,188 @@ layout_info :: proc(v: ^Viewer, a: f32) {
 			}
 		}
 	}
+}
+
+@(private = "file")
+rule :: proc(a: f32) {
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(12)}}}) {}
+	if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(1)}}, backgroundColor = fade(ui.RULE, a)}) {}
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(8)}}}) {}
+}
+
+// Camera, lens and exposure from the EXIF, then where it was taken. Fields
+// the file doesn't record are left out. Values are copied to the temp
+// allocator: Clay keeps them until the frame is drawn, after `e` is gone.
+@(private = "file")
+layout_camera :: proc(v: ^Viewer, e: ^decode.Exif, a: f32) {
+	rows: [dynamic]Info_Row
+	rows.allocator = context.temp_allocator
+	tmp :: proc(s: string) -> string {return strings.clone(s, context.temp_allocator)}
+
+	if cam := camera_name(decode.exif_text(&e.make), decode.exif_text(&e.model)); cam != "" do append(&rows, Info_Row{"Camera", cam})
+	if e.lens.len > 0 do append(&rows, Info_Row{"Lens", tmp(decode.exif_text(&e.lens))})
+	parts: [dynamic]string
+	parts.allocator = context.temp_allocator
+	if e.f_number > 0 do append(&parts, fmt.tprintf("f/%s", f_number(e.f_number)))
+	if e.exposure > 0 do append(&parts, shutter(e.exposure))
+	if e.iso > 0 do append(&parts, fmt.tprintf("ISO %d", e.iso))
+	if len(parts) > 0 do append(&rows, Info_Row{"Exposure", strings.join(parts[:], " · ", context.temp_allocator)})
+	if e.focal > 0 {
+		focal := fmt.tprintf("%s mm", short_num(e.focal))
+		if e.focal_35 > 0 && f32(e.focal_35) != math.round(e.focal) do focal = fmt.tprintf("%s (%d mm equiv.)", focal, e.focal_35)
+		append(&rows, Info_Row{"Focal length", focal})
+	}
+	if e.has_bias && abs(e.bias) >= 0.05 {
+		append(&rows, Info_Row{"Compensation", fmt.tprintf("%s%.1f EV", "+" if e.bias > 0 else "−", abs(e.bias))})
+	}
+	if name := program_name(e.program); name != "" do append(&rows, Info_Row{"Mode", name})
+	if name := metering_name(e.metering); name != "" do append(&rows, Info_Row{"Metering", name})
+	if e.flash >= 0 do append(&rows, Info_Row{"Flash", "Fired" if e.flash & 1 != 0 else "Off"})
+	if taken := taken_date(decode.exif_text(&e.taken), decode.exif_text(&e.offset)); taken != "" do append(&rows, Info_Row{"Taken", taken})
+	if e.software.len > 0 do append(&rows, Info_Row{"Software", tmp(decode.exif_text(&e.software))})
+	if len(rows) == 0 && !e.has_gps do return
+
+	rule(a)
+	layout_rows(rows[:], a)
+	if !e.has_gps do return
+	coords := fmt.tprintf("%.5f° %s, %.5f° %s", abs(e.lat), "N" if e.lat >= 0 else "S", abs(e.lon), "E" if e.lon >= 0 else "W")
+	layout_rows([]Info_Row{{"Location", coords}}, a)
+	if clay.UI()({layout = {padding = {top = 6}, childGap = 8}}) {
+		link_button(v, "maps", .Maps, .Map_Pin, "Google Maps", a)
+		copy_button(v, "copy_link", .Copy_Link, "Copy link", a)
+	}
+}
+
+// A copy button: "Copying…" while an image copy runs, then "Copied" or
+// "Can't copy" for a moment.
+@(private = "file")
+copy_button :: proc(v: ^Viewer, id: string, hit: Chrome_Hit, label: string, a: f32) {
+	c := &v.chrome
+	switch {
+	case hit == .Copy_Image && c.copy_job != nil:
+		link_button(v, id, hit, .Copy, "Copying…", a)
+	case c.done_hit == hit && c.done_ok:
+		link_button(v, id, hit, .Check, "Copied", a)
+	case c.done_hit == hit:
+		link_button(v, id, hit, .Close, "Can't copy", a)
+	case:
+		link_button(v, id, hit, .Copy, label, a)
+	}
+}
+
+@(private = "file")
+link_button :: proc(v: ^Viewer, id: string, hit: Chrome_Hit, which: ui.Icon, label: string, a: f32) {
+	hover := v.chrome.hover == hit
+	if clay.UI()({
+		id = clay.ID(id),
+		layout = {
+			sizing = {height = clay.SizingFixed(32)},
+			padding = {left = 10, right = 14},
+			childGap = 6,
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = fade({1, 1, 1, 0.16} if hover else {1, 1, 1, 0.08}, a),
+		cornerRadius = clay.CornerRadiusAll(16),
+	}) {
+		icon(which, 15, fade(ui.FG, a))
+		clay.TextDynamic(label, text_cfg(13, fade(ui.FG, a)))
+	}
+}
+
+// A Google Maps link to a point, which works in any browser.
+@(private = "file")
+maps_url :: proc(lat, lon: f64) -> cstring {
+	return fmt.ctprintf("https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lon)
+}
+
+// "Sony ILCE-6400" from "SONY" and "ILCE-6400"; "Canon EOS R5" from "Canon"
+// and "Canon EOS R5". The make is cut to its first word and loses its
+// shouting or all-lowercase spelling ("NIKON CORPORATION" -> "Nikon").
+@(private = "file")
+camera_name :: proc(make, model: string) -> string {
+	brand := strings.trim_space(make)
+	if i := strings.index_byte(brand, ' '); i > 0 do brand = brand[:i]
+	if len(brand) > 2 && (strings.to_upper(brand, context.temp_allocator) == brand || strings.to_lower(brand, context.temp_allocator) == brand) {
+		brand = strings.concatenate({strings.to_upper(brand[:1], context.temp_allocator), strings.to_lower(brand[1:], context.temp_allocator)}, context.temp_allocator)
+	}
+	name := strings.trim_space(model)
+	if brand != "" && len(name) >= len(brand) && strings.equal_fold(name[:len(brand)], brand) && (len(name) == len(brand) || name[len(brand)] == ' ') {
+		name = strings.trim_space(name[len(brand):])
+	}
+	switch {
+	case brand == "":
+		return strings.clone(name, context.temp_allocator)
+	case name == "":
+		return strings.clone(brand, context.temp_allocator)
+	}
+	return strings.concatenate({brand, " ", name}, context.temp_allocator)
+}
+
+// 1.8 -> "1.8", 4.0 -> "4", 85 -> "85".
+@(private = "file")
+short_num :: proc(x: f32) -> string {
+	r := math.round(x * 10) / 10
+	return fmt.tprintf("%.0f", r) if r == math.round(r) else fmt.tprintf("%.1f", r)
+}
+
+// 1/160 s and 1/2.5 s below half a second, 0.5 s and up as decimals.
+@(private = "file")
+shutter :: proc(t: f32) -> string {
+	if t >= 0.5 do return fmt.tprintf("%s s", short_num(t))
+	d := 1 / t
+	if abs(d - math.round(d)) < 0.05 do return fmt.tprintf("1/%.0f s", d)
+	return fmt.tprintf("1/%.1f s", d)
+}
+
+// 1.8 -> "1.8", 4.0 -> "4"; below 1 with two decimals, as lenses are named
+// (f/0.95).
+@(private = "file")
+f_number :: proc(f: f32) -> string {
+	if f >= 1 do return short_num(f)
+	s := fmt.tprintf("%.2f", f)
+	return strings.trim_right(strings.trim_right(s, "0"), ".")
+}
+
+@(private = "file")
+program_name :: proc(p: int) -> string {
+	switch p {
+	case 1: return "Manual"
+	case 2: return "Program"
+	case 3: return "Aperture priority"
+	case 4: return "Shutter priority"
+	case 5: return "Creative"
+	case 6: return "Action"
+	case 7: return "Portrait"
+	case 8: return "Landscape"
+	}
+	return ""
+}
+
+@(private = "file")
+metering_name :: proc(m: int) -> string {
+	switch m {
+	case 1: return "Average"
+	case 2: return "Center-weighted"
+	case 3: return "Spot"
+	case 4: return "Multi-spot"
+	case 5: return "Multi-segment"
+	case 6: return "Partial"
+	}
+	return ""
+}
+
+// "11 Jan 2025, 19:28 (+06:00)" from "2025:01:11 19:28:15" and "+06:00",
+// as the camera's clock read it.
+@(private = "file")
+taken_date :: proc(taken, offset: string) -> string {
+	if len(taken) < 16 || taken[4] != ':' || taken[7] != ':' || taken[10] != ' ' do return ""
+	MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	month, ok := strconv.parse_int(taken[5:7])
+	day, dok := strconv.parse_int(taken[8:10])
+	if !ok || !dok || month < 1 || month > 12 do return ""
+	s := fmt.tprintf("%d %s %s, %s", day, MONTHS[month - 1], taken[:4], taken[11:16])
+	if offset != "" do s = fmt.tprintf("%s (%s)", s, offset)
+	return s
 }
 
 // Size and modification time of the shown file, read once per file.

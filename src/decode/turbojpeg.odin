@@ -80,6 +80,8 @@ Jpeg :: struct {
 	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
 	icc:          []u8, // embedded ICC profile, owned; nil if there is none
 	warning:      string, // owned; a problem that didn't stop the image from opening
+	exif:         Exif, // camera details, when image_open was asked for them
+	has_exif:     bool,
 }
 
 // Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side (or shorter
