@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Rebuilds icons.ttf: the Lucide icons pixe uses (ISC, see LICENSE-lucide),
+# cut from lucide-static's icon font. Add a codepoint here and to ui.Icon.
+#   e0f5 house
+set -euo pipefail
+cd "$(dirname "$0")"
+version=1.84.0
+codepoints=U+E0F5
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -sSfL -o "$tmp/lucide.ttf" "https://unpkg.com/lucide-static@$version/font/lucide.ttf"
+curl -sSfL -o LICENSE-lucide "https://unpkg.com/lucide-static@$version/LICENSE"
+# Its ligature table doesn't parse with fontTools, and pixe doesn't need it.
+uv run -q --with fonttools python -I - "$tmp/lucide.ttf" "$codepoints" <<'PY'
+import sys
+from fontTools.ttLib import TTFont
+from fontTools import subset
+font = TTFont(sys.argv[1])
+for t in ("GSUB", "GPOS", "FFTM"):
+    if t in font: del font[t]
+opts = subset.Options()
+opts.hinting = False
+opts.name_IDs = ["*"]
+opts.notdef_outline = True
+s = subset.Subsetter(opts)
+s.populate(unicodes=subset.parse_unicodes(sys.argv[2]))
+s.subset(font)
+font.save("icons.ttf")
+PY

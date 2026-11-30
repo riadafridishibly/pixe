@@ -146,7 +146,6 @@ scan_progress :: proc(s: ^Scanner, allocator := context.temp_allocator) -> (p: P
 }
 
 // "" -> ".", and no trailing separator except for a root ("/", `C:\`).
-@(private = "file")
 clean_dir :: proc(dir: string) -> string {
 	d := dir
 	for len(d) > 1 && d[len(d) - 1] == filepath.SEPARATOR && !is_volume_root(d) do d = d[:len(d) - 1]

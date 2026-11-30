@@ -14,12 +14,39 @@ import stbtt "vendor:stb/truetype"
 // Coordinates are pixels, origin top-left, y down. Sizes are em sizes in
 // pixels, like point sizes elsewhere on the system. Lay out with text/rect,
 // then call flush before frame_begin and render inside the frame.
+//
+// Allo (SIL OFL, assets/fonts) is built into the binary for interface text;
+// paths and numbers in status screens use a monospace system font, or Allo
+// when none is found. Icons come from a subset of Lucide (ISC), made by
+// assets/fonts/make-icons.sh.
 
 ATLAS :: 1024 // starting size; fontstash doubles it when it fills
 
-// A monospace system font; the first one found is used.
+Font :: enum u8 {
+	Mono,
+	Regular,
+	Medium,
+	Semibold,
+	Icons,
+}
+
+// Codepoints in the icon font.
+Icon :: enum rune {
+	Home = 0xe0f5,
+}
+
 @(private = "file")
-FONT_PATHS :: [?]string {
+EMBEDDED := [Font][]u8 {
+	.Mono     = nil,
+	.Regular  = #load("../../assets/fonts/Allo-Regular.otf"),
+	.Medium   = #load("../../assets/fonts/Allo-Medium.otf"),
+	.Semibold = #load("../../assets/fonts/Allo-SemiBold.otf"),
+	.Icons    = #load("../../assets/fonts/icons.ttf"),
+}
+
+// The first one found is used.
+@(private = "file")
+MONO_PATHS :: [?]string {
 	"/System/Library/Fonts/SFNSMono.ttf",
 	"/System/Library/Fonts/Menlo.ttc",
 	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -32,6 +59,8 @@ Color :: [4]f32
 
 FG :: Color{0.92, 0.92, 0.92, 1}
 DIM :: Color{0.62, 0.62, 0.62, 1}
+FAINT :: Color{0.42, 0.42, 0.42, 1}
+RULE :: Color{1, 1, 1, 0.07}
 TRACK :: Color{1, 1, 1, 0.08}
 ACCENT :: Color{0.45, 0.65, 1, 1}
 WARN :: Color{1, 0.7, 0.35, 1}
@@ -44,8 +73,8 @@ Align :: enum {
 
 Text :: struct {
 	fc:        fs.FontContext,
-	has_font:  bool, // without one, text draws nothing; rects still work
-	em_scale:  f32, // fontstash size per em size: it sizes by ascender-to-descender height
+	fonts:     [Font]int, // fontstash index
+	em_scale:  [Font]f32, // fontstash size per em size: it sizes by ascender-to-descender height
 	atlas:     gfx.Texture,
 	rgba:      []u8,
 	quads:     [dynamic]Quad,
@@ -61,17 +90,25 @@ Quad :: struct {
 
 init :: proc(t: ^Text, r: ^gfx.Renderer) -> bool {
 	fs.Init(&t.fc, ATLAS, ATLAS, .TOPLEFT)
-	for p in FONT_PATHS {
+	add :: proc(t: ^Text, f: Font, data: []u8, owned: bool) {
+		index := fs.AddFontMem(&t.fc, "", data, owned)
+		info := &t.fc.fonts[index].info
+		t.fonts[f] = index
+		t.em_scale[f] = stbtt.ScaleForMappingEmToPixels(info, 1) / stbtt.ScaleForPixelHeight(info, 1)
+	}
+	for f in Font.Regular ..= Font.Icons do add(t, f, EMBEDDED[f], false)
+	t.fonts[.Mono] = -1
+	for p in MONO_PATHS {
 		data, err := os.read_entire_file(p, context.allocator)
 		if err != nil do continue
-		index := fs.AddFontMem(&t.fc, "mono", data, true)
-		font := &t.fc.fonts[index]
-		t.em_scale = stbtt.ScaleForMappingEmToPixels(&font.info, 1) / stbtt.ScaleForPixelHeight(&font.info, 1)
-		t.has_font = true
-		log.debugf("font: %s (em scale %.3f)", p, t.em_scale)
+		add(t, .Mono, data, true)
+		log.debugf("monospace font: %s", p)
 		break
 	}
-	if !t.has_font do log.warn("no monospace font found; status text disabled")
+	if t.fonts[.Mono] < 0 {
+		log.debug("no monospace font found; using Allo")
+		t.fonts[.Mono], t.em_scale[.Mono] = t.fonts[.Regular], t.em_scale[.Regular]
+	}
 	fs.SetAlignVertical(&t.fc, .TOP)
 	t.rgba = make([]u8, ATLAS * ATLAS * 4)
 	ok: bool
@@ -86,10 +123,15 @@ destroy :: proc(t: ^Text, r: ^gfx.Renderer) {
 	delete(t.quads)
 }
 
+@(private = "file")
+use :: proc(t: ^Text, font: Font, size: f32) {
+	fs.SetFont(&t.fc, t.fonts[font])
+	fs.SetSize(&t.fc, size * t.em_scale[font])
+}
+
 // Lays out one line with its top at y. Returns the advance width.
-text :: proc(t: ^Text, x, y: f32, s: string, size: f32, color: Color, align := Align.Left) -> f32 {
-	if !t.has_font do return 0
-	fs.SetSize(&t.fc, size * t.em_scale)
+text :: proc(t: ^Text, x, y: f32, s: string, size: f32, color: Color, align := Align.Left, font := Font.Mono) -> f32 {
+	use(t, font, size)
 	switch align {
 	case .Left:
 		fs.SetAlignHorizontal(&t.fc, .LEFT)
@@ -105,45 +147,79 @@ text :: proc(t: ^Text, x, y: f32, s: string, size: f32, color: Color, align := A
 		aw, ah := f32(t.fc.width), f32(t.fc.height)
 		append(&t.quads, Quad{q.x0, q.y0, q.x1, q.y1, {q.s0 * aw, q.t0 * ah, q.s1 * aw, q.t1 * ah}, color})
 	}
-	return it.nextx - it.x if align == .Left else 0
+	return it.nextx - x if align == .Left else 0
 }
 
-width :: proc(t: ^Text, s: string, size: f32) -> f32 {
-	if !t.has_font do return 0
-	fs.SetSize(&t.fc, size * t.em_scale)
+width :: proc(t: ^Text, s: string, size: f32, font := Font.Mono) -> f32 {
+	use(t, font, size)
 	return fs.TextBounds(&t.fc, s)
 }
 
-line_height :: proc(t: ^Text, size: f32) -> f32 {
-	if !t.has_font do return size
-	fs.SetSize(&t.fc, size * t.em_scale)
+line_height :: proc(t: ^Text, size: f32, font := Font.Mono) -> f32 {
+	use(t, font, size)
 	_, _, lh := fs.VerticalMetrics(&t.fc)
 	return lh
 }
 
+// Distance from the top of a line, as text places it, to its baseline.
+ascender :: proc(t: ^Text, size: f32, font := Font.Mono) -> f32 {
+	use(t, font, size)
+	asc, _, _ := fs.VerticalMetrics(&t.fc)
+	return asc
+}
+
+// Height of the capitals, for centering things on a line of text.
+cap_height :: proc(t: ^Text, size: f32, font := Font.Mono) -> f32 {
+	_, y0, _, y1 := glyph_box(t, font, 'H', size)
+	return y1 - y0
+}
+
+// Lays out an icon centered vertically on cy. Returns the advance width.
+icon :: proc(t: ^Text, x, cy: f32, which: Icon, size: f32, color: Color) -> f32 {
+	_, y0, _, y1 := glyph_box(t, .Icons, rune(which), size)
+	baseline := cy + (y0 + y1) / 2
+	buf, n := utf8.encode_rune(rune(which))
+	return text(t, x, baseline - ascender(t, size, .Icons), string(buf[:n]), size, color, font = .Icons)
+}
+
+icon_width :: proc(t: ^Text, which: Icon, size: f32) -> f32 {
+	buf, n := utf8.encode_rune(rune(which))
+	return width(t, string(buf[:n]), size, .Icons)
+}
+
+// A glyph's ink box in pixels, y up from the baseline.
+@(private = "file")
+glyph_box :: proc(t: ^Text, font: Font, r: rune, size: f32) -> (x0, y0, x1, y1: f32) {
+	info := &t.fc.fonts[t.fonts[font]].info
+	scale := stbtt.ScaleForMappingEmToPixels(info, size)
+	ix0, iy0, ix1, iy1: i32
+	if stbtt.GetCodepointBox(info, r, &ix0, &iy0, &ix1, &iy1) == 0 do return
+	return f32(ix0) * scale, f32(iy0) * scale, f32(ix1) * scale, f32(iy1) * scale
+}
+
 // Drops leading characters until the rest, after an ellipsis, fits. For
 // paths, where the end matters most.
-fit_left :: proc(t: ^Text, s: string, size, max_w: f32) -> string {
-	if width(t, s, size) <= max_w do return s
+fit_left :: proc(t: ^Text, s: string, size, max_w: f32, font := Font.Mono) -> string {
+	if width(t, s, size, font) <= max_w do return s
 	rest := s
 	for len(rest) > 0 {
 		_, n := utf8.decode_rune_in_string(rest)
 		rest = rest[n:]
 		out := strings.concatenate({"…", rest}, context.temp_allocator)
-		if width(t, out, size) <= max_w do return out
+		if width(t, out, size, font) <= max_w do return out
 	}
 	return ""
 }
 
 // Drops trailing characters until the rest, plus an ellipsis, fits.
-fit_right :: proc(t: ^Text, s: string, size, max_w: f32) -> string {
-	if width(t, s, size) <= max_w do return s
+fit_right :: proc(t: ^Text, s: string, size, max_w: f32, font := Font.Mono) -> string {
+	if width(t, s, size, font) <= max_w do return s
 	rest := s
 	for len(rest) > 0 {
 		_, n := utf8.decode_last_rune_in_string(rest)
 		rest = rest[:len(rest) - n]
 		out := strings.concatenate({rest, "…"}, context.temp_allocator)
-		if width(t, out, size) <= max_w do return out
+		if width(t, out, size, font) <= max_w do return out
 	}
 	return ""
 }
