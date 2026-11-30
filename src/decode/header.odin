@@ -1,0 +1,79 @@
+package decode
+
+import "core:os"
+
+Header :: struct {
+	w, h:        int, // as stored, before orientation
+	orientation: int, // EXIF, 1-8
+}
+
+// Reads a JPEG's size and EXIF orientation from its markers without
+// decoding: it walks the segments from the start of the file, reading into
+// `buf` (scratch space; 16 KB keeps it to one read for most files), and stops
+// at the frame header. Returns false if the file can't be read or has no
+// frame header before the image data.
+jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
+	f, err := os.open(path)
+	if err != nil do return
+	defer os.close(f)
+
+	base: i64 // file offset of buf[0]
+	n := fill(f, buf, 0)
+	if n < 4 || buf[0] != 0xFF || buf[1] != 0xD8 do return
+	hdr.orientation = 1
+	exif := false
+	i := 2
+	for {
+		if i + 4 > n {
+			base += i64(i)
+			i = 0
+			n = fill(f, buf, base)
+			if n < 4 do return
+		}
+		if buf[i] != 0xFF do return
+		marker := buf[i + 1]
+		switch marker {
+		case 0xFF: // fill byte
+			i += 1
+			continue
+		case 0x01, 0xD0 ..= 0xD7: // no length field
+			i += 2
+			continue
+		case 0xD9, 0xDA: // end of image, start of scan
+			return
+		}
+		size := int(buf[i + 2]) << 8 | int(buf[i + 3])
+		if size < 2 do return
+		// SOF0-15, except DHT (C4), JPG (C8) and DAC (CC).
+		sof := marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+		if sof || marker == 0xE1 && !exif {
+			// The orientation sits near the start of the Exif block, so a
+			// block larger than buf is read only as far as fits.
+			if i + 2 + size > n && i > 0 {
+				base += i64(i)
+				i = 0
+				n = fill(f, buf, base)
+				if n < 4 do return
+			}
+			seg := buf[i + 4:min(i + 2 + size, n)]
+			if sof {
+				// precision, height, width
+				if len(seg) < 5 do return
+				hdr.h = int(seg[1]) << 8 | int(seg[2])
+				hdr.w = int(seg[3]) << 8 | int(seg[4])
+				return hdr, hdr.w > 0 && hdr.h > 0
+			}
+			if len(seg) >= 6 && string(seg[:6]) == "Exif\x00\x00" {
+				hdr.orientation = tiff_orientation(seg[6:])
+				exif = true
+			}
+		}
+		i += 2 + size
+	}
+}
+
+@(private = "file")
+fill :: proc(f: ^os.File, buf: []u8, offset: i64) -> int {
+	n, _ := os.read_at(f, buf, offset)
+	return max(n, 0)
+}

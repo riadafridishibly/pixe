@@ -20,10 +20,11 @@ import SDL "vendor:sdl3"
 // and below. Ones that scroll out of that range stay on the GPU until the
 // total passes THUMB_BUDGET, then the least recently seen go first.
 //
-// Aspect ratios are only known once an image has been decoded (here or in
-// image mode); until then cells are square. When they arrive the layout is
-// rebuilt and the scroll offset moves so the selection, or the first visible
-// image, stays where it was on screen.
+// Aspect ratios come from the background header pass (headers.odin), which
+// reads the rows around the view first, or from any decode; until then
+// cells are square. When they arrive the layout is rebuilt and the scroll
+// offset moves so the selection, or the first visible image, stays where it
+// was on screen.
 
 ROW_HEIGHT_MIN :: 80
 ROW_HEIGHT_MAX :: 480
@@ -112,6 +113,13 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 		g.aspects[id] = aspect
 		if v.mode == .Grid do g.dirty = true
 	}
+}
+
+// Takes the aspects the header pass has read since the last frame.
+apply_headers :: proc(v: ^Viewer) {
+	got := make([dynamic]Header_Result, context.temp_allocator)
+	headers_drain(&v.headers, &got)
+	for r in got do set_aspect(v, r.id, r.aspect)
 }
 
 known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
@@ -440,6 +448,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	g.refresh = false
 	margin := v.pts_h * THUMB_MARGIN
 	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
+	headers_set_center(&v.headers, vis_lo)
 	lo, end := feed.positions_in(&g.feed, g.scroll - margin, g.scroll + v.pts_h + margin)
 	hi := end - 1
 	if lo != g.lo || hi != g.hi {
