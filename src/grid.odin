@@ -20,10 +20,11 @@ import SDL "vendor:sdl3"
 // and below. Ones that scroll out of that range stay on the GPU until the
 // total passes THUMB_BUDGET, then the least recently seen go first.
 //
-// Aspect ratios are only known once an image has been decoded (here or in
-// image mode); until then cells are square. When they arrive the layout is
-// rebuilt and the scroll offset moves so the selection, or the first visible
-// image, stays where it was on screen.
+// Aspect ratios come from the background header pass (headers.odin), which
+// reads the rows around the view first, or from any decode; until then
+// cells are square. When they arrive the layout is rebuilt and the scroll
+// offset moves so the selection, or the first visible image, stays where it
+// was on screen.
 
 ROW_HEIGHT_MIN :: 80
 ROW_HEIGHT_MAX :: 480
@@ -42,6 +43,7 @@ THUMB_BUDGET :: 512 << 20 // bytes of all thumbnail textures; the wanted range i
 THUMB_BUDGET_IMAGE :: 128 << 20 // the same while an image is open, besides the rows on screen
 UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
 THUMB_COST_IMAGE :: 4
+HEADER_BATCH :: 250 * time.Millisecond // header results away from the view wait this long, so they go in together
 
 Mode :: enum u8 {
 	Image,
@@ -73,6 +75,8 @@ Grid :: struct {
 	desired_x:   f32, // kept across up/down moves, like a text editor's column
 	has_desired: bool,
 	aspects:     [dynamic]f32, // by entry id; 0 = not known yet
+	headers:     [dynamic]Header_Result, // from the header pass, not applied yet
+	headers_at:  time.Tick, // when they were last applied
 	thumbs:      map[int]Thumb, // by entry id
 	thumb_bytes: int, // GPU memory of all textures in thumbs
 	tick:        u64, // bumped each time the wanted range moves
@@ -100,6 +104,7 @@ grid_destroy :: proc(v: ^Viewer) {
 	delete(g.requested)
 	delete(g.logged)
 	delete(g.aspects)
+	delete(g.headers)
 	feed.destroy(&g.feed)
 	roots_destroy(v)
 }
@@ -112,6 +117,32 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 		g.aspects[id] = aspect
 		if v.mode == .Grid do g.dirty = true
 	}
+}
+
+// Takes the aspects the header pass has read. Each change rebuilds the whole
+// layout, so results away from the view are held and applied together every
+// HEADER_BATCH, while ones near the view go in at once. A decode's aspect is
+// never overwritten.
+apply_headers :: proc(v: ^Viewer) {
+	g := &v.grid
+	headers_drain(&v.headers, &g.headers)
+	if len(g.headers) == 0 do return
+	now := v.mode != .Grid || time.tick_since(g.headers_at) >= HEADER_BATCH
+	if !now {
+		// The wanted thumbnail range, widened by its own size.
+		span := g.hi - g.lo + 1
+		for r in g.headers {
+			p := pos_of(v, r.id)
+			if span > 0 && p >= g.lo - span && p <= g.hi + span {
+				now = true
+				break
+			}
+		}
+	}
+	if !now do return
+	for r in g.headers do if known_aspect(v, r.id) == 0 do set_aspect(v, r.id, r.aspect)
+	clear(&g.headers)
+	g.headers_at = time.tick_now()
 }
 
 known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
@@ -440,6 +471,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	g.refresh = false
 	margin := v.pts_h * THUMB_MARGIN
 	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
+	headers_set_center(&v.headers, vis_lo)
 	lo, end := feed.positions_in(&g.feed, g.scroll - margin, g.scroll + v.pts_h + margin)
 	hi := end - 1
 	if lo != g.lo || hi != g.hi {

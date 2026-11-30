@@ -102,6 +102,7 @@ Viewer :: struct {
 	warned:        map[int]bool, // entry ids whose decode warning was logged
 	title_at:      time.Tick,
 	loader:        Loader,
+	headers:       Headers,
 	results:       [dynamic]Decode_Result,
 	display_px:    int,
 	refresh_hz:    f32,
@@ -186,6 +187,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		for _, &s in v.slots do slot_destroy(&v, &s)
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
+	defer headers_stop(&v.headers) // before the scan's list is freed
 
 	update_size(&v)
 	if v.mode == .Image do refresh_neighbors(&v)
@@ -223,6 +225,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		poll_scan(&v)
 		watchdog_mark(wd, .Results)
 		process_results(&v)
+		apply_headers(&v)
 		watchdog_mark(wd, .Animate)
 
 		now := time.tick_now()
@@ -290,6 +293,8 @@ poll_scan :: proc(v: ^Viewer) {
 	}
 	if v.mode == .Image do refresh_neighbors(v)
 	set_title(v)
+	resize(&v.grid.aspects, len(v.list.entries))
+	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.opts.stats)
 }
 
 @(private = "file")
@@ -456,6 +461,7 @@ go :: proc(v: ^Viewer, dir: int) {
 refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
+	headers_set_center(&v.headers, v.cur)
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
 		id := id_at(v, pos)

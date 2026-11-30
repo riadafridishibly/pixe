@@ -34,7 +34,7 @@ jpeg_orientation :: proc(data: []u8) -> int {
 	return 1
 }
 
-@(private = "file")
+@(private)
 tiff_orientation :: proc(t: []u8) -> int {
 	if len(t) < 8 do return 1
 	le: bool
