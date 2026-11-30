@@ -106,6 +106,7 @@ Viewer :: struct {
 	dirty:         bool,
 	view:          View,
 	gesture:       Scroll_Gesture,
+	watchdog:      Watchdog,
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
@@ -180,11 +181,16 @@ run_viewer :: proc(opts: Options) -> bool {
 	refresh_neighbors(&v)
 	set_title(&v)
 
+	watchdog_start(&v.watchdog, &v, opts.stats)
+	defer watchdog_stop(&v.watchdog)
+	wd := &v.watchdog
+
 	last := time.tick_now()
 	running := true
 	for running {
 		free_all(context.temp_allocator)
 		ev: SDL.Event
+		watchdog_mark(wd, .Wait)
 		if !is_animating(&v) && !v.dirty && len(v.results) == 0 {
 			// The timeout lets SDL turn a pending SIGINT/SIGTERM into a quit
 			// event; a plain wait on macOS sleeps through the signal. While
@@ -193,12 +199,17 @@ run_viewer :: proc(opts: Options) -> bool {
 			if SDL.WaitEventTimeout(&ev, SCAN_POLL_MS if v.scanning else 250) do running = handle_event(&v, ev, shim)
 			last = time.tick_now()
 		}
+		watchdog_mark(wd, .Events)
 		for SDL.PollEvent(&ev) {
 			if !handle_event(&v, ev, shim) do running = false
 		}
+		watchdog_mark(wd, .Scroll)
 		for se in platform.scroll_drain() do on_scroll(&v, se)
+		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
+		watchdog_mark(wd, .Results)
 		process_results(&v)
+		watchdog_mark(wd, .Animate)
 
 		now := time.tick_now()
 		dt := f32(min(time.duration_seconds(time.tick_diff(last, now)), 1.0 / 30))
@@ -210,6 +221,7 @@ run_viewer :: proc(opts: Options) -> bool {
 
 		if v.dirty || animating {
 			v.dirty = false
+			watchdog_mark(wd, .Render)
 			render(&v)
 			track_frame(&v, strip_moving) // fades alone don't count
 		}
@@ -279,6 +291,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.state == .Tracking do cancel_swipe(v)
 		v.view.dragging = false
 	case .KEY_DOWN:
+		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
 		pannable := v.view.zoom > 1
 		#partial switch ev.key.scancode {
@@ -310,12 +323,15 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			rotate(v, -1 if shift else 1)
 		}
 	case .MOUSE_BUTTON_DOWN:
+		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button)})
 		if ev.button.button == SDL.BUTTON_LEFT && v.view.zoom > 1 do v.view.dragging = true
 	case .MOUSE_BUTTON_UP:
+		watchdog_input(&v.watchdog, {kind = .Mouse_Up, x = f32(ev.button.button)})
 		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
 	case .MOUSE_MOTION:
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_UPDATE:
+		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
 		zoom_at_pointer(v, ev.pinch.scale)
 	case .PINCH_END:
 		pinch_end(v)
@@ -386,6 +402,7 @@ aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
 @(private = "file")
 go :: proc(v: ^Viewer, dir: int) {
 	v.cur = wrap(v, v.cur + dir)
+	watchdog_input(&v.watchdog, {kind = .Go, pos = v.cur})
 	view_reset(v)
 	// Opacity goes by slot (center opaque, sides faded), so finish the fade
 	// when images change slots; otherwise they'd jump between the two.
@@ -537,6 +554,7 @@ cross_boundaries :: proc(v: ^Viewer, threshold: f32) {
 // once zoomed. Cmd (or Ctrl) + scroll zooms.
 @(private = "file")
 on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
+	watchdog_input(&v.watchdog, {kind = .Scroll, x = se.dx, y = se.dy, phase = se.phase, momentum = se.momentum, mods = se.mods, precise = se.precise})
 	zoom_mod := se.mods & {.Cmd, .Ctrl} != {}
 	if se.phase == .None && se.momentum == .None {
 		// Notched wheel, or a precise device that reports no phases.
