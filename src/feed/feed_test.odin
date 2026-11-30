@@ -15,7 +15,7 @@ P :: Params {
 justified_rows :: proc(t: ^testing.T) {
 	f: Feed
 	defer destroy(&f)
-	append(&f.sections, Section{0, 5})
+	append(&f.sections, Section{first = 0, count = 5})
 	// Two 1.5 (150 each) fill 300 exactly; 1, 1 is 200 and the next 1.5
 	// would overflow, so that row stretches; the last row is not stretched.
 	layout(&f, P, {1.5, 1.5, 1, 1, 1.5})
@@ -33,7 +33,7 @@ justified_rows :: proc(t: ^testing.T) {
 unknown_aspect_is_square :: proc(t: ^testing.T) {
 	f: Feed
 	defer destroy(&f)
-	append(&f.sections, Section{0, 3})
+	append(&f.sections, Section{first = 0, count = 3})
 	layout(&f, P, {0, 0, 0})
 	testing.expect_value(t, len(f.rows), 1)
 	testing.expect_value(t, f.cell_w[2], 100)
@@ -43,7 +43,7 @@ unknown_aspect_is_square :: proc(t: ^testing.T) {
 sections_break_rows :: proc(t: ^testing.T) {
 	f: Feed
 	defer destroy(&f)
-	append(&f.sections, Section{0, 1}, Section{1, 2})
+	append(&f.sections, Section{first = 0, count = 1}, Section{first = 1, count = 2})
 	p := P
 	p.header_height = 20
 	p.section_gap = 5
@@ -61,7 +61,7 @@ sections_break_rows :: proc(t: ^testing.T) {
 hit_and_navigation :: proc(t: ^testing.T) {
 	f: Feed
 	defer destroy(&f)
-	append(&f.sections, Section{0, 3}, Section{3, 3})
+	append(&f.sections, Section{first = 0, count = 3}, Section{first = 3, count = 3})
 	p := P
 	p.header_height = 20
 	// Section 0: [0 1 2] in one row; section 1: [3 4 5].
@@ -84,7 +84,7 @@ hit_and_navigation :: proc(t: ^testing.T) {
 page_moves_a_view :: proc(t: ^testing.T) {
 	f: Feed
 	defer destroy(&f)
-	append(&f.sections, Section{0, 30})
+	append(&f.sections, Section{first = 0, count = 30})
 	aspects: [30]f32
 	for &a in aspects do a = 3 // one per row, 100 high
 	layout(&f, P, aspects[:])

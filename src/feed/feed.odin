@@ -15,11 +15,13 @@ Params :: struct {
 	gap:            f32, // between cells and between rows
 	padding:        f32, // around the content
 	header_height:  f32, // 0: sections get no header
-	section_gap:    f32, // extra space above each header but the first
+	section_gap:    f32, // extra space above each section but the first
+	top:            f32, // extra space above the content, under a bar drawn over it
 }
 
 Section :: struct {
 	first, count: int,
+	footer:       f32, // fixed height added below each cell of its rows, for a caption
 }
 
 Block_Kind :: enum u8 {
@@ -84,15 +86,15 @@ layout :: proc(f: ^Feed, p: Params, aspects: []f32) {
 	resize(&f.cell_w, n)
 	resize(&f.row_of, n)
 	avail := p.width - 2 * p.padding
-	y := p.padding
+	y := p.padding + p.top
 	if avail <= 0 || p.row_height <= 0 {
-		f.height = 2 * p.padding
+		f.height = 2 * p.padding + p.top
 		return
 	}
 
 	for s, si in f.sections {
+		if si > 0 do y += p.section_gap
 		if p.header_height > 0 {
-			if si > 0 do y += p.section_gap
 			append(&f.blocks, Block{.Header, si, y, p.header_height})
 			y += p.header_height + p.gap
 		}
@@ -121,6 +123,7 @@ layout :: proc(f: ^Feed, p: Params, aspects: []f32) {
 				f.cell_x[i], f.cell_w[i], f.row_of[i] = x, w, i32(ri)
 				x += w + p.gap
 			}
+			h += s.footer
 			append(&f.rows, Row{start, k - start, si, y, h})
 			append(&f.blocks, Block{.Row, ri, y, h})
 			y += h + p.gap

@@ -17,6 +17,7 @@ options:
   --strip-gap=PTS   gap between images while swiping (default 20)
   --thumb-size=PTS  thumbnail row height (default 200)
   --folders         group thumbnails by folder, with a header for each
+  --folder-view     browse one folder at a time, its subfolders as tiles (B)
   --full-path       start folder paths at the root, not at the opened folder
   --stats           print scan, decode and frame timing to stderr
 
@@ -38,6 +39,7 @@ Options :: struct {
 	strip_gap:    f32,
 	thumb_size:   f32,
 	folders:      bool,
+	folder_view:  bool,
 	full_path:    bool,
 	inputs:       [dynamic]string,
 	cache:        bool,
@@ -62,6 +64,8 @@ main :: proc() {
 			opts.no_recursive = true
 		case arg == "--folders":
 			opts.folders = true
+		case arg == "--folder-view":
+			opts.folder_view = true
 		case arg == "--full-path":
 			opts.full_path = true
 		case arg == "--no-cache":
