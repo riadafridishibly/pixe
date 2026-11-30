@@ -1,8 +1,10 @@
 package main
 
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "color"
 import "decode"
 import "gfx"
 import SDL "vendor:sdl3"
@@ -20,6 +22,8 @@ Decode_Result :: struct {
 	w, h:          int,
 	src_w, src_h:  int,
 	orientation:   int, // EXIF, 1-8
+	transform:     ^color.Transform, // from the embedded profile; nil: draw as sRGB
+	warning:       string, // owned; a problem that didn't stop the decode
 	full:          bool, // a full-size request (max_px 0), not a display-size one
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
@@ -31,6 +35,8 @@ result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
 	release_pixels(l, r)
 	delete(r.detail)
 	r.detail = ""
+	delete(r.warning)
+	r.warning = ""
 }
 
 @(private = "file")
@@ -150,6 +156,10 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
+	res.warning, j.warning = j.warning, ""
+	profile := color.lookup(j.icc)
+	res.transform = profile.gpu
+	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
 
 	dst: []u8
 	if l.device != nil {
@@ -163,7 +173,17 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 		res.pixels = make([]u8, j.w * j.h * 4)
 		dst = res.pixels
 	}
-	res.err, res.detail = decode.jpeg_decode(&j, dst)
+	if profile.status == .Cpu {
+		// LUT-based profile: lcms2 converts the pixels here. Upload buffers
+		// are write-combined, so slow to read back; decode to the heap and
+		// let lcms2 only write into `dst`.
+		tmp := make([]u8, j.w * j.h * 4)
+		defer delete(tmp)
+		res.err, res.detail = decode.jpeg_decode(&j, tmp)
+		if res.err == .None do color.convert(profile, tmp, dst)
+	} else {
+		res.err, res.detail = decode.jpeg_decode(&j, dst)
+	}
 	if l.device != nil do gfx.staging_unmap(l.device, res.staging)
 	if res.err != .None do release_pixels(l, &res)
 	return

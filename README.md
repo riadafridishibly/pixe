@@ -24,6 +24,7 @@ The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `So
 | Windows, input, dialogs | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
+| Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Other formats | libpng, ImageIO / libheif for HEIC, flashraw for RAW, SDL3_image for the rest (planned) |
 | UI | Clay for layout, existing shaders for drawing (planned) |
 
@@ -43,9 +44,10 @@ Only JPEG is supported so far.
 ### Build and run
 
 ```bash
-brew install odin sdl3 jpeg-turbo
+brew install odin sdl3 jpeg-turbo little-cms2
 ./build.sh                       # release build -> build/pixe
 ./build.sh debug                 # debug build with SDL_GPU validation
+./build.sh test                  # package tests
 ./build.sh run ~/Pictures/trip   # build, then open a folder
 ```
 
@@ -77,7 +79,7 @@ Options:
 | `--size=N` | Thumbnail size for `--bench-thumbs` (default 512) |
 | `--threads=N` | Worker threads for `--bench-thumbs` (default: cores - 1) |
 
-On Linux, only `--bench-thumbs` works for now. Point `PIXE_PREFIX` at a prefix with SDL3 and libjpeg-turbo built into it, and run `$(odin root)/vendor/stb/src/build_stb.sh` once: the text renderer uses stb_truetype, which Odin ships as source there.
+On Linux, only `--bench-thumbs` works for now. Point `PIXE_PREFIX` at a prefix with SDL3, libjpeg-turbo and lcms2 built into it, and run `$(odin root)/vendor/stb/src/build_stb.sh` once: the text renderer uses stb_truetype, which Odin ships as source there.
 
 ---
 

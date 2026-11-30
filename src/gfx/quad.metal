@@ -34,3 +34,29 @@ fragment float4 fs_main(VOut in [[stage_in]],
                         sampler smp [[sampler(0)]]) {
     return tex.sample(smp, in.uv) * tint;
 }
+
+// color.Transform: images with an embedded profile other than sRGB.
+struct ColorUniforms {
+    float4 rows[3];   // linear source RGB -> linear sRGB, by output channel
+    float4 lut[256];  // source tone curve decoded at each 8-bit level
+};
+
+// Decodes the source curve, converts to sRGB primaries, clips to the sRGB
+// gamut and encodes sRGB, which the swapchain is tagged with. Filtered
+// samples fall between levels, so the curve is interpolated.
+fragment float4 fs_color(VOut in [[stage_in]],
+                         constant float4 &tint [[buffer(0)]],
+                         constant ColorUniforms &cm [[buffer(1)]],
+                         texture2d<float> tex [[texture(0)]],
+                         sampler smp [[sampler(0)]]) {
+    float4 c = tex.sample(smp, in.uv);
+    float3 x = saturate(c.rgb) * 255.0;
+    int3 i = int3(min(floor(x), 254.0));
+    float3 f = x - float3(i);
+    float3 lin = float3(mix(cm.lut[i.r].r, cm.lut[i.r + 1].r, f.r),
+                        mix(cm.lut[i.g].g, cm.lut[i.g + 1].g, f.g),
+                        mix(cm.lut[i.b].b, cm.lut[i.b + 1].b, f.b));
+    float3 o = saturate(float3(dot(cm.rows[0].xyz, lin), dot(cm.rows[1].xyz, lin), dot(cm.rows[2].xyz, lin)));
+    float3 e = select(1.055 * pow(o, 1.0 / 2.4) - 0.055, 12.92 * o, o <= 0.0031308);
+    return float4(e, c.a) * tint;
+}
