@@ -14,15 +14,15 @@ A fast image viewer with a justified thumbnail grid and a momentum swipe strip, 
 >
 > This is v2, a rewrite. The original Swift and Metal app was never released and is kept on the [`main`](https://github.com/riadafridishibly/pixe/tree/main) branch for reference.
 
-JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a RAW file through its embedded preview. In image mode it is developed from the sensor data, which takes a fraction of a second; the preview shows until then. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge, and a `JPEG | RAW` switch in image mode chooses which one you see.
+JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a RAW file through its embedded preview. In image mode it is developed from the sensor data when it is shown larger than its preview, which takes a fraction of a second; the preview shows until then. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge, and a `JPEG | RAW` switch in image mode chooses which one you see.
 
 ## Install (macOS)
 
 Pixe needs a Mac with Metal (any Mac from the last decade) and [Homebrew](https://brew.sh).
 
 ```bash
-brew install odin sdl3 jpeg-turbo little-cms2 rustup
-rustup default stable   # skip if you already have Rust
+brew install odin sdl3 jpeg-turbo little-cms2
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, if you don't have it
 git clone https://github.com/riadafridishibly/pixe.git
 cd pixe
 ./build.sh install
@@ -124,7 +124,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `+` / `-` | Zoom in / out |
 | `0` / `1` | Fit to window / actual pixels |
 | `r` / `R` | Rotate 90° clockwise / counter-clockwise |
-| `Tab`, click the switch | RAW+JPEG pairs: show the JPEG or the developed RAW. Starts on JPEG, unless a RAW file was opened on its own, and holds while moving between images. A lone RAW file is developed when its preview is smaller than the window, or always while the switch is on RAW |
+| `Tab`, click the switch | RAW+JPEG pairs: show the JPEG or the developed RAW. Starts on JPEG, unless a RAW file was opened on its own, and holds while moving between images. A lone RAW file is developed once it is shown larger than its preview (at fit, when the preview is smaller than the window), or always while the switch is on RAW |
 | `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
 | `↑` `k` / `↓` `j` | Pan when zoomed |
 | `Space` / `Backspace` | Next / previous image |

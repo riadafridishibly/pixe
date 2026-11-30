@@ -43,9 +43,12 @@ Slot :: struct {
 	orientation:      int,
 	full_aspect:      f32, // the same for full_tex: a developed RAW is already upright,
 	full_orientation: int, // and its crop can differ from the preview's
+	full_w, full_h:   int, // full size of full_tex's image, as stored
 	transform:        ^color.Transform, // from the embedded profile; nil: sRGB
-	src_w, src_h:     int, // as stored; for a RAW, its preview's until developed
-	raw:              bool, // shows the RAW file: its preview, then developed
+	src_w, src_h:     int, // as stored; for a RAW, its preview's
+	raw:              bool, // shows the RAW file: its preview, then maybe developed
+	developed:        bool, // full_tex is the developed RAW (sRGB), not a full-size JPEG
+	developing:       bool, // the full-size request is a develop (status for the switch)
 	err:              decode.Error,
 	detail:           string, // owned
 }
@@ -53,8 +56,13 @@ Slot :: struct {
 // The texture to draw for a slot, how it is turned, and its color transform.
 // A developed RAW is sRGB; `transform` is its preview's.
 slot_texture :: proc(s: Slot) -> (tex: gfx.Texture, orientation: int, xf: ^color.Transform) {
-	if s.full_tex.handle != nil do return s.full_tex, s.full_orientation, nil if s.raw else s.transform
+	if s.full_tex.handle != nil do return s.full_tex, s.full_orientation, nil if s.developed else s.transform
 	return s.tex, s.orientation, s.transform
+}
+
+// The longer side of the image slot_texture draws, at its full size.
+slot_px :: proc(s: Slot) -> int {
+	return max(s.full_w, s.full_h) if s.full_tex.handle != nil else max(s.src_w, s.src_h)
 }
 
 // Upright width over height of what slot_texture draws.
@@ -542,7 +550,6 @@ go :: proc(v: ^Viewer, dir: int) {
 	// when images change slots; otherwise they'd jump between the two.
 	if v.strip_visible do v.side_fade = 1
 	refresh_neighbors(v)
-	request_full_size(v) // a RAW develops
 	set_title(v)
 }
 
@@ -622,7 +629,10 @@ process_results :: proc(v: ^Viewer) {
 		}
 		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h, raw = r.raw}
 		budget -= THUMB_COST_IMAGE
-		if r.id == id_at(v, v.cur) do request_full_size(v) // zoomed in before it arrived
+		if r.id == id_at(v, v.cur) {
+			view_content_changed(v) // the other file of a pair may differ in shape
+			request_full_size(v) // zoomed in before it arrived, or a RAW to develop
+		}
 		v.dirty = true
 		if v.opts.stats {
 			fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s",
@@ -639,9 +649,13 @@ add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	s, ok := &v.slots[r.id]
 	// The slot may have been dropped and made again since the request, or
 	// replaced by the other file of its pair.
-	if !ok || s.full != .Requested || s.raw != r.raw do return false
+	// Requests are always for the file the slot shows (request_full_size).
+	if !ok || s.full != .Requested || s.raw != r.raw || s.developing != r.develop do return false
+	// A RAW's full-size preview stays up while it is developed.
+	had := s.full_tex.handle != nil
 	if r.skipped || abs(rel(v, pos_of(v, r.id))) > FULL_RADIUS {
-		s.full = .None
+		s.full = .Done if had else .None
+		s.developing = false
 		return false
 	}
 	what := "developing" if r.develop else "at full size"
@@ -658,15 +672,19 @@ add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 		v.dirty = true
 		return false
 	}
+	gfx.texture_destroy(&v.r, &s.full_tex)
 	s.full_tex = tex
 	s.full = .Done
+	s.developed, s.developing = r.develop, false
 	if r.develop {
 		s.full_orientation = r.orientation
 		s.full_aspect = f32(r.w) / f32(r.h)
-		s.src_w, s.src_h = r.w, r.h
+		s.full_w, s.full_h = r.w, r.h
 	} else {
 		s.full_orientation, s.full_aspect = s.orientation, s.aspect
+		s.full_w, s.full_h = r.src_w, r.src_h
 	}
+	if r.id == id_at(v, v.cur) do view_content_changed(v)
 	v.dirty = true
 	if v.opts.stats {
 		fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s %s",
@@ -897,7 +915,6 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 		if abs(v.velocity) < 0.5 {
 			v.state = .Settling // one way: never back to momentum
 			snap_to_nearest(v)
-			request_full_size(v) // the image it lands on is known now
 		}
 	case .Settling:
 		anim.spring_step(&v.offset, &v.velocity, dt)

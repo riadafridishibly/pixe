@@ -74,7 +74,7 @@ layout_raw_switch :: proc(v: ^Viewer) {
 	ui.text(&v.text, sw.split + pad, top, "RAW", size, ui.FG if raw else ui.DIM, font = .Semibold)
 
 	s := v.slots[id_at(v, v.cur)]
-	if !s.raw do return
+	if !s.raw || !s.developing do return
 	status: string
 	color := ui.DIM
 	#partial switch s.full {

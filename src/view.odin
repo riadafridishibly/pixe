@@ -94,7 +94,7 @@ current_size :: proc(v: ^Viewer, s: Slot) -> [2]f32 {
 @(private = "file")
 actual_zoom :: proc(v: ^Viewer, s: Slot) -> f32 {
 	fit := fit_size(v, shown_aspect(v, s, v.cur))
-	return f32(max(s.src_w, s.src_h)) / max(fit.x, fit.y)
+	return f32(slot_px(s)) / max(fit.x, fit.y)
 }
 
 @(private = "file")
@@ -345,20 +345,36 @@ image_quad :: proc(v: ^Viewer, s: Slot, pos: int, x: f32) -> (rect: gfx.Rect, uv
 
 // Asks for the current image at full size once its texels are drawn larger
 // than screen pixels. A RAW file is developed instead: always with the switch
-// on RAW, otherwise once its preview is drawn larger than it is. Not while
-// the strip moves, which may only pass through the image.
+// on RAW, otherwise once it is drawn larger than its preview (a full-size
+// preview is decoded at full size first). Only once the strip has come to
+// rest, so images passed on the way aren't developed.
 request_full_size :: proc(v: ^Viewer) {
-	if v.state == .Tracking || v.state == .Momentum do return
+	if v.state != .Idle do return
 	s, ok := current_image(v)
-	if !ok || s.full != .None do return
-	have := max(s.tex.w, s.tex.h)
-	if !s.raw && have >= max(s.src_w, s.src_h) do return
+	if !ok || s.full == .Requested || s.full == .Failed do return
+	if s.full == .Done && (!s.raw || s.developed) do return
 	size := current_size(v, s^)
-	if !(s.raw && v.raw_mode) && max(size.x, size.y) <= f32(have) do return
+	drawn := max(size.x, size.y)
+	develop := s.raw && (v.raw_mode || drawn > f32(max(s.src_w, s.src_h)))
+	if !develop {
+		if s.full == .Done do return
+		have := max(s.tex.w, s.tex.h)
+		if have >= max(s.src_w, s.src_h) || drawn <= f32(have) do return
+	}
 	s.full = .Requested
+	s.developing = develop
 	id := id_at(v, v.cur)
-	path, raw := source_of(v, id)
-	loader_request(&v.loader, path, id, -1 if v.scanning else v.cur, 0, raw = raw, develop = raw)
+	// The file the slot shows, which the switch may have just moved away from.
+	loader_request(&v.loader, file_of(v, id, s.raw), id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop)
+}
+
+// The current image's shape or full size changed (developed, or the other
+// file of a pair): keep the pan in range and the zoom label right.
+view_content_changed :: proc(v: ^Viewer) {
+	s, ok := current_image(v)
+	if !ok do return
+	clamp_pan(v, s^)
+	update_label(v, s^)
 }
 
 // Frees full-size textures of images that are now more than FULL_RADIUS away.
@@ -367,6 +383,7 @@ drop_far_full_size :: proc(v: ^Viewer) {
 		if s.full == .None || abs(rel(v, pos_of(v, id))) <= FULL_RADIUS do continue
 		gfx.texture_destroy(&v.r, &s.full_tex)
 		s.full = .None
+		s.developed, s.developing = false, false
 	}
 }
 
