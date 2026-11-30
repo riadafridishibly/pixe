@@ -101,7 +101,7 @@ sample :: proc() -> []u8 {
 		tagged(0x0110, ascii("ILCE-6400")),
 		tagged(0x0131, ascii("ILCE-6400 v2.00")),
 		tagged(0x8769, long(74)),
-		tagged(0x8825, long(164)),
+		tagged(0x8825, {0, 13, 1, long(164).value}), // type IFD, not LONG
 	}
 	exif := []Entry {
 		tagged(0x829A, rationals({1, 160})),

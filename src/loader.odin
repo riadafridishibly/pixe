@@ -206,11 +206,11 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	}
 	// Camera details for the info drawer, once per image: not for
 	// thumbnails or the full-size decode that may follow.
-	if !job.thumb && !res.full do res.exif, res.has_exif = decode.read_exif(job.path)
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.image_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
+	j, res.err, res.detail = decode.image_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, exif = !job.thumb && !res.full)
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
+	res.exif, res.has_exif = j.exif, j.has_exif
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
 	res.warning, j.warning = j.warning, ""

@@ -5,6 +5,7 @@ import "core:log"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "color"
 import "decode"
 import "gfx"
 import SDL "vendor:sdl3"
@@ -76,9 +77,9 @@ copy_poll :: proc(v: ^Viewer) {
 	clip.tiff = job.tiff
 	mime := [?]cstring{"image/tiff"}
 	if !SDL.SetClipboardData(clip_data, clip_cleanup, clip, raw_data(mime[:]), len(mime)) {
+		// SDL has either called clip_cleanup already or keeps it for the next
+		// clipboard change, so `clip` is not ours to free.
 		log.warnf("can't copy to the clipboard: %s", SDL.GetError())
-		delete(clip.tiff)
-		free(clip)
 		chrome_copy_done(v, .Copy_Image, false)
 		return
 	}
@@ -140,7 +141,14 @@ copy_worker :: proc(job: ^Copy_Job) {
 		job.err = strings.concatenate({decode.error_message(derr), " ", ddetail})
 		return
 	}
-	rgba, w, h, orientation, icc = pixels, j.w, j.h, j.orientation, j.icc
+	icc = j.icc
+	// The TIFF is RGB, so only an RGB profile can go with it. Anything else
+	// (gray) is converted to sRGB here and the TIFF goes without one.
+	if len(icc) > 0 && !(len(icc) >= 20 && string(icc[16:20]) == "RGB ") {
+		color.to_srgb(color.lookup(icc), pixels)
+		icc = nil
+	}
+	rgba, w, h, orientation = pixels, j.w, j.h, j.orientation
 	job.tiff = tiff_encode(rgba, w, h, orientation, job.turns, icc)
 }
 

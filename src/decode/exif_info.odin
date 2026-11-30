@@ -36,25 +36,12 @@ exif_text :: proc(t: ^Exif_Text) -> string {
 	return string(t.buf[:t.len])
 }
 
-// Reads the camera details of a JPEG or TIFF-based RAW file. Returns false
-// when it has none or can't be read.
-read_exif :: proc(path: string) -> (e: Exif, ok: bool) {
-	f, err := os.open(path)
-	if err != nil do return
-	defer os.close(f)
-	// A JPEG's APP1 is at most 64 KB and comes first, after APP0 at most.
-	buf := make([]u8, 72 << 10)
-	defer delete(buf)
-	n, _ := os.read_at(f, buf, 0)
-	if n < 8 do return
-	head := buf[:n]
-	if head[0] == 0xFF && head[1] == 0xD8 {
-		tiff := jpeg_exif_block(head)
-		if tiff == nil do return
-		return exif_parse(&Tiff_Source{data = tiff})
-	}
-	if !is_tiff(head) do return
-	return exif_parse(&Tiff_Source{f = f})
+// The camera details of a whole JPEG file in memory. Returns false when it
+// has none. image_open reads them this way, and from a RAW file's IFDs.
+jpeg_exif :: proc(data: []u8) -> (e: Exif, ok: bool) {
+	tiff := jpeg_exif_block(data)
+	if tiff == nil do return
+	return exif_parse(&Tiff_Source{data = tiff})
 }
 
 // The TIFF block of a JPEG's APP1 "Exif" segment, or nil.
@@ -193,7 +180,7 @@ walk_ifd :: proc(s: ^Tiff_Source, at: int, which: Ifd, e: ^Exif, gps: ^Gps) -> (
 			switch type {
 			case 1, 7: return int(v[0])
 			case 3: return rd16(s, v)
-			case 4: return rd32(s, v)
+			case 4, 13: return rd32(s, v) // 13: IFD, which Exif and GPS pointers may use
 			}
 			return 0
 		}

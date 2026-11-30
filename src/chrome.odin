@@ -590,7 +590,7 @@ layout_camera :: proc(v: ^Viewer, e: ^decode.Exif, a: f32) {
 	if e.lens.len > 0 do append(&rows, Info_Row{"Lens", tmp(decode.exif_text(&e.lens))})
 	parts: [dynamic]string
 	parts.allocator = context.temp_allocator
-	if e.f_number > 0 do append(&parts, fmt.tprintf("f/%s", short_num(e.f_number)))
+	if e.f_number > 0 do append(&parts, fmt.tprintf("f/%s", f_number(e.f_number)))
 	if e.exposure > 0 do append(&parts, shutter(e.exposure))
 	if e.iso > 0 do append(&parts, fmt.tprintf("ISO %d", e.iso))
 	if len(parts) > 0 do append(&rows, Info_Row{"Exposure", strings.join(parts[:], " · ", context.temp_allocator)})
@@ -692,11 +692,22 @@ short_num :: proc(x: f32) -> string {
 	return fmt.tprintf("%.0f", r) if r == math.round(r) else fmt.tprintf("%.1f", r)
 }
 
-// 1/160 s for fractions, 0.5 s and up as decimals.
+// 1/160 s and 1/2.5 s below half a second, 0.5 s and up as decimals.
 @(private = "file")
 shutter :: proc(t: f32) -> string {
-	if t < 0.3 do return fmt.tprintf("1/%.0f s", 1 / t)
-	return fmt.tprintf("%s s", short_num(t))
+	if t >= 0.5 do return fmt.tprintf("%s s", short_num(t))
+	d := 1 / t
+	if abs(d - math.round(d)) < 0.05 do return fmt.tprintf("1/%.0f s", d)
+	return fmt.tprintf("1/%.1f s", d)
+}
+
+// 1.8 -> "1.8", 4.0 -> "4"; below 1 with two decimals, as lenses are named
+// (f/0.95).
+@(private = "file")
+f_number :: proc(f: f32) -> string {
+	if f >= 1 do return short_num(f)
+	s := fmt.tprintf("%.2f", f)
+	return strings.trim_right(strings.trim_right(s, "0"), ".")
 }
 
 @(private = "file")
