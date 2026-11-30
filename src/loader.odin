@@ -25,6 +25,8 @@ Decode_Result :: struct {
 	transform:     ^color.Transform, // from the embedded profile; nil: draw as sRGB
 	warning:       string, // owned; a problem that didn't stop the decode
 	full:          bool, // a full-size request (max_px 0), not a display-size one
+	thumb:         bool, // a thumbnail for the grid
+	max_px:        int, // as requested
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
 	decode_ms:     f64,
@@ -60,6 +62,11 @@ Loader :: struct {
 	count:     int,
 	radius:    int,
 	quitting:  bool, // atomic
+
+	// Thumbnail jobs outside thumb_lo ..= thumb_hi (view positions) are
+	// skipped. Both atomic.
+	thumb_lo:  int,
+	thumb_hi:  int,
 }
 
 @(private = "file")
@@ -69,6 +76,7 @@ Job :: struct {
 	id:     int,
 	pos:    int,
 	max_px: int,
+	thumb:  bool,
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -76,6 +84,12 @@ loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.G
 	l.device = device
 	thread.pool_init(&l.pool, context.allocator, threads)
 	thread.pool_start(&l.pool)
+}
+
+// Lets queued thumbnail jobs outside lo ..= hi be skipped; lo > hi skips them all.
+loader_set_thumb_range :: proc(l: ^Loader, lo, hi: int) {
+	sync.atomic_store(&l.thumb_lo, lo)
+	sync.atomic_store(&l.thumb_hi, hi)
 }
 
 // Lets queued jobs that are no longer near `center` be skipped.
@@ -95,10 +109,11 @@ loader_destroy :: proc(l: ^Loader) {
 // Queues a decode of entry `id`, which sits at `pos` in the view order; a
 // negative pos is never skipped as out of range. max_px 0 decodes at full
 // size (within the GPU's texture limit). The loader takes ownership of
-// `path` (context.allocator).
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int) {
+// `path` (context.allocator). Thumbnail jobs are kept or skipped by the
+// thumbnail range instead of the distance from the center.
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false) {
 	job := new(Job)
-	job^ = {l, path, id, pos, max_px}
+	job^ = {l, path, id, pos, max_px, thumb}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -119,8 +134,8 @@ run_job :: proc(task: thread.Task) {
 	l := job.loader
 
 	res: Decode_Result
-	if is_stale(l, job.pos) {
-		res = {id = job.id, skipped = true, full = job.max_px == 0}
+	if is_stale(l, job) {
+		res = {id = job.id, skipped = true, full = job.max_px == 0 && !job.thumb, thumb = job.thumb, max_px = job.max_px}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -139,8 +154,10 @@ run_job :: proc(task: thread.Task) {
 }
 
 @(private = "file")
-is_stale :: proc(l: ^Loader, pos: int) -> bool {
+is_stale :: proc(l: ^Loader, job: ^Job) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
+	if job.thumb do return job.pos < sync.atomic_load(&l.thumb_lo) || job.pos > sync.atomic_load(&l.thumb_hi)
+	pos := job.pos
 	if pos < 0 || l.radius <= 0 || l.count == 0 do return false
 	d := ((pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
 	return min(d, l.count - d) > l.radius
@@ -149,7 +166,9 @@ is_stale :: proc(l: ^Loader, pos: int) -> bool {
 @(private = "file")
 decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.id = job.id
-	res.full = job.max_px == 0
+	res.full = job.max_px == 0 && !job.thumb
+	res.thumb = job.thumb
+	res.max_px = job.max_px
 	j: decode.Jpeg
 	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return

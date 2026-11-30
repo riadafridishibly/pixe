@@ -27,7 +27,6 @@ import SDL "vendor:sdl3"
 KEEP_RADIUS :: 4 // textures kept on each side of the current image
 PREFETCH_ORDER :: [?]int{0, 1, -1, 2, -2, 3, -3}
 STRIP_SLOTS :: 3 // neighbors drawn on each side while swiping
-UPLOADS_PER_FRAME :: 3
 CLEAR_COLOR :: [4]f32{0.08, 0.08, 0.08, 1}
 SIDE_FADE_IN :: 0.08 // seconds
 SIDE_FADE_OUT :: 0.25
@@ -86,6 +85,8 @@ Frame_Stats :: struct {
 }
 
 Viewer :: struct {
+	mode:          Mode,
+	grid:          Grid,
 	r:             gfx.Renderer,
 	window:        ^SDL.Window,
 	opts:          Options,
@@ -128,13 +129,17 @@ Viewer :: struct {
 run_viewer :: proc(opts: Options) -> bool {
 	v := Viewer{opts = opts}
 	view_reset(&v)
+	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
 	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive)
 	defer library.scan_destroy(&v.scan)
 	v.scanning = true
+	// A single image opens in image mode; folders and lists in the grid.
+	v.mode = .Grid
 	if v.scan.start_id >= 0 {
 		v.start_path = opts.inputs[0]
 		v.n = 1
+		v.mode = .Image
 	}
 
 	if !SDL.Init({.VIDEO}) {
@@ -176,12 +181,13 @@ run_viewer :: proc(opts: Options) -> bool {
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	defer {
 		loader_destroy(&v.loader)
+		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
 		for _, &s in v.slots do slot_destroy(&v, &s)
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
 
 	update_size(&v)
-	refresh_neighbors(&v)
+	if v.mode == .Image do refresh_neighbors(&v)
 	set_title(&v)
 
 	watchdog_start(&v.watchdog, &v, opts.stats)
@@ -226,6 +232,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		update_strip(&v, dt)
 		view_step(&v, dt)
 		view_title_tick(&v)
+		if v.mode == .Grid do grid_step(&v, dt)
 
 		if v.dirty || animating {
 			v.dirty = false
@@ -250,7 +257,8 @@ initial_display :: proc() -> SDL.DisplayID {
 
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
-	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0) || v.view.animating
+	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0) || v.view.animating ||
+		v.grid.animating || v.grid.coasting
 }
 
 // Switches to the sorted list once the walk is over.
@@ -272,13 +280,14 @@ poll_scan :: proc(v: ^Viewer) {
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
 	v.cur = pos_of(v, v.scan.start_id) if v.scan.start_id >= 0 else 0
+	v.grid.dirty = true
 	v.dirty = true
 	if v.opts.stats {
 		p := library.scan_progress(&v.scan)
 		fmt.eprintfln("scan %.0f ms (sort %.0f ms): %d folders, %d files, %d images, list %.1f MB",
 			p.seconds * 1000, p.sort_ms, p.dirs, p.files, v.n, f64(library.list_memory(v.list)) / (1 << 20))
 	}
-	refresh_neighbors(v)
+	if v.mode == .Image do refresh_neighbors(v)
 	set_title(v)
 }
 
@@ -291,6 +300,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		old := current_fit_width(v)
 		update_size(v)
 		view_resized(v, old)
+		v.grid.dirty = true
 		v.dirty = true
 	case .WINDOW_EXPOSED:
 		v.dirty = true
@@ -298,13 +308,18 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		// The gesture's end event may never arrive once focus moves away.
 		if v.state == .Tracking do cancel_swipe(v)
 		v.view.dragging = false
+		v.grid.tracking = false
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
+		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift)
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
-			return false
+			if !can_show_grid(v) do return false
+			enter_grid(v)
+		case .RETURN, .KP_ENTER:
+			if can_show_grid(v) do enter_grid(v)
 		case .SPACE:
 			navigate(v, 1)
 		case .BACKSPACE:
@@ -332,7 +347,9 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		}
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
-		if ev.button.button == SDL.BUTTON_LEFT {
+		if v.mode == .Grid {
+			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
+		} else if ev.button.button == SDL.BUTTON_LEFT {
 			if ev.button.clicks == 2 {
 				v.view.dragging = false
 				smart_zoom(v)
@@ -346,12 +363,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .MOUSE_MOTION:
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
-		pinch_begin(v)
+		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
+		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		pinch_update(v, ev.pinch.scale)
+		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
+		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
-		pinch_end(v)
+		if v.mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {
 			m := SDL.GetModState()
@@ -413,7 +432,9 @@ rel :: proc(v: ^Viewer, pos: int) -> int {
 
 @(private = "file")
 aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
-	if s, ok := v.slots[id_at(v, pos)]; ok do return s.aspect
+	id := id_at(v, pos)
+	if s, ok := v.slots[id]; ok do return s.aspect
+	if a := known_aspect(v, id); a > 0 do return a // from its thumbnail
 	return 1
 }
 
@@ -429,7 +450,6 @@ go :: proc(v: ^Viewer, dir: int) {
 	set_title(v)
 }
 
-@(private = "file")
 refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
@@ -454,14 +474,18 @@ refresh_neighbors :: proc(v: ^Viewer) {
 @(private = "file")
 process_results :: proc(v: ^Viewer) {
 	loader_drain(&v.loader, &v.results)
-	uploaded := 0
+	budget := UPLOAD_BUDGET
 	skipped := false
-	defer if skipped do refresh_neighbors(v) // re-request any we came back to
-	for uploaded < UPLOADS_PER_FRAME && len(v.results) > 0 {
+	defer if skipped && v.mode == .Image do refresh_neighbors(v) // re-request any we came back to
+	for budget > 0 && len(v.results) > 0 {
 		r := pop_front(&v.results)
 		defer result_destroy(&v.loader, &r)
+		if r.thumb {
+			if add_thumb(v, &r) do budget -= 1
+			continue
+		}
 		if r.full {
-			if add_full_size(v, &r) do uploaded += 1
+			if add_full_size(v, &r) do budget -= THUMB_COST_IMAGE
 			continue
 		}
 		delete_key(&v.requested, r.id)
@@ -471,6 +495,7 @@ process_results :: proc(v: ^Viewer) {
 		// Known sizes keep their shape in the strip; failed slots aren't retried.
 		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
+		if r.src_w > 0 do set_aspect(v, r.id, aspect)
 		// Once per image, though its slot may be dropped and decoded again.
 		if r.warning != "" && !(r.id in v.warned) {
 			v.warned[r.id] = true
@@ -491,7 +516,7 @@ process_results :: proc(v: ^Viewer) {
 			continue
 		}
 		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h}
-		uploaded += 1
+		budget -= THUMB_COST_IMAGE
 		if r.id == id_at(v, v.cur) do request_full_size(v) // zoomed in before it arrived
 		v.dirty = true
 		if v.opts.stats {
@@ -602,6 +627,10 @@ snap_to_nearest :: proc(v: ^Viewer) {
 @(private = "file")
 on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 	watchdog_input(&v.watchdog, {kind = .Scroll, x = se.dx, y = se.dy, phase = se.phase, momentum = se.momentum, mods = se.mods, precise = se.precise})
+	if v.mode == .Grid {
+		grid_scroll(v, se)
+		return
+	}
 	zoom_mod := se.mods & {.Cmd, .Ctrl} != {}
 	if se.phase == .None && se.momentum == .None {
 		// Notched wheel, or a precise device that reports no phases.
@@ -770,6 +799,10 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 render :: proc(v: ^Viewer) {
 	if v.n == 0 {
 		render_scan_screen(v)
+		return
+	}
+	if v.mode == .Grid {
+		render_grid(v)
 		return
 	}
 	draws: [2 * STRIP_SLOTS + 1]Draw

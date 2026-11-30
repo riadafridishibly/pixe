@@ -1,0 +1,576 @@
+package main
+
+import "core:fmt"
+import "core:log"
+import "core:math"
+import "core:time"
+import "anim"
+import "color"
+import "decode"
+import "feed"
+import "gfx"
+import "platform"
+import "ui"
+import SDL "vendor:sdl3"
+
+// Thumbnail mode: the feed laid out in points, scrolled vertically. The
+// selection is v.cur, shared with image mode, so leaving an image selects it
+// here. Thumbnails are decoded for the rows on screen and one screen above
+// and below, and dropped outside that.
+//
+// Aspect ratios are only known once an image has been decoded (here or in
+// image mode); until then cells are square. When they arrive the layout is
+// rebuilt and the scroll offset moves so the selection, or the first visible
+// image, stays where it was on screen.
+
+ROW_HEIGHT_MIN :: 80
+ROW_HEIGHT_MAX :: 480
+ROW_ZOOM_STEP :: 1.15
+GRID_GAP :: 4
+GRID_PADDING :: 8
+HEADER_HEIGHT :: 32
+HEADER_TEXT :: 13
+SECTION_GAP :: 12
+SELECTION_RING :: 3
+WHEEL_LINE :: 40 // points per line of a notched wheel
+COAST_FRICTION :: 0.97 // velocity kept per 1/60 s after the fingers lift
+COAST_MIN_SPEED :: 20 // points per second; slower releases don't coast
+ROW_ZOOM_PER_POINT :: 0.005 // log row height per point of Cmd + trackpad scroll
+THUMB_MARGIN :: 1.0 // view heights kept above and below the visible rows
+THUMB_OVERSAMPLE :: 1.5 // decode size over the row height, for wide cells
+THUMB_REDECODE :: 1.3 // decode again once cells are this much larger than the texture was made for
+UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
+THUMB_COST_IMAGE :: 4
+
+Mode :: enum u8 {
+	Image,
+	Grid,
+}
+
+Thumb :: struct {
+	tex:         gfx.Texture, // nil handle when decoding failed
+	orientation: int,
+	transform:   ^color.Transform,
+	max_px:      int, // decode size it was asked for
+	err:         decode.Error,
+}
+
+Grid :: struct {
+	feed:        feed.Feed,
+	dirty:       bool, // relayout before the next use
+	folders:     bool, // a section per folder, with a header
+	row_height:  f32, // target, points
+	pinch_base:  f32,
+	scroll:      f32, // content y at the top of the view, points
+	target:      f32, // where a scroll animation is heading
+	vel:         f32, // of the spring, or of the coast; points per second
+	animating:   bool, // spring toward target
+	coasting:    bool, // momentum after a trackpad flick
+	tracking:    bool, // fingers on the trackpad
+	tracker:     anim.Velocity_Tracker,
+	desired_x:   f32, // kept across up/down moves, like a text editor's column
+	has_desired: bool,
+	aspects:     [dynamic]f32, // by entry id; 0 = not known yet
+	thumbs:      map[int]Thumb, // by entry id
+	requested:   map[int]int, // by entry id: max_px asked for
+	lo, hi:      int, // positions kept and wanted from the loader
+	refresh:     bool, // look for thumbnails to request
+	logged:      map[int]bool, // entry ids whose thumbnail failure was logged
+}
+
+grid_init :: proc(v: ^Viewer) {
+	v.grid.row_height = clamp(v.opts.thumb_size, ROW_HEIGHT_MIN, ROW_HEIGHT_MAX)
+	v.grid.folders = v.opts.folders
+	v.grid.dirty = true
+	v.grid.lo, v.grid.hi = 0, -1
+}
+
+grid_destroy :: proc(v: ^Viewer) {
+	g := &v.grid
+	for _, &t in g.thumbs do gfx.texture_destroy(&v.r, &t.tex)
+	delete(g.thumbs)
+	delete(g.requested)
+	delete(g.logged)
+	delete(g.aspects)
+	feed.destroy(&g.feed)
+}
+
+// Records an image's upright aspect ratio, from any decode.
+set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
+	g := &v.grid
+	if id >= len(g.aspects) do resize(&g.aspects, id + 1)
+	if abs(g.aspects[id] - aspect) > 0.001 {
+		g.aspects[id] = aspect
+		if v.mode == .Grid do g.dirty = true
+	}
+}
+
+known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
+	return v.grid.aspects[id] if id < len(v.grid.aspects) else 0
+}
+
+// ---- modes ----
+
+can_show_grid :: proc(v: ^Viewer) -> bool {
+	return !v.scanning && v.n > 1
+}
+
+enter_grid :: proc(v: ^Viewer) {
+	v.mode = .Grid
+	stop_strip(v)
+	view_reset(v)
+	v.gesture = .None
+	g := &v.grid
+	g.dirty = true
+	g.has_desired = false
+	grid_relayout(v)
+	scroll_to_selection(v, animate = false)
+	set_title(v)
+	v.dirty = true
+}
+
+enter_image :: proc(v: ^Viewer, pos: int) {
+	g := &v.grid
+	v.mode = .Image
+	v.cur = pos
+	g.animating, g.coasting, g.tracking = false, false, false
+	// Queued thumbnails would hold up the image's own decode.
+	g.lo, g.hi = 0, -1
+	loader_set_thumb_range(&v.loader, g.lo, g.hi)
+	view_reset(v)
+	refresh_neighbors(v)
+	set_title(v)
+	v.dirty = true
+}
+
+// ---- layout and scrolling ----
+
+grid_params :: proc(v: ^Viewer) -> feed.Params {
+	return {
+		width = v.pts_w,
+		row_height = v.grid.row_height,
+		max_row_height = v.pts_h * 0.7,
+		gap = GRID_GAP,
+		padding = GRID_PADDING,
+		header_height = HEADER_HEIGHT if v.grid.folders else 0,
+		section_gap = SECTION_GAP,
+	}
+}
+
+grid_relayout :: proc(v: ^Viewer) {
+	g := &v.grid
+	f := &g.feed
+	g.dirty = false
+	// Positions don't move between layouts except when the scan finishes,
+	// and then the old layout has a different length.
+	anchor := -1
+	anchor_y: f32
+	if len(f.rows) > 0 && len(f.cell_x) == v.n {
+		first, end := feed.positions_in(f, g.scroll, g.scroll + v.pts_h)
+		anchor = v.cur if v.cur >= first && v.cur < end else first
+		if end > first do anchor_y = feed.cell(f, anchor).y - g.scroll
+		else do anchor = -1
+	}
+
+	clear(&f.sections)
+	if g.folders && v.list != nil {
+		start := 0
+		for p in 1 ..< v.n {
+			if v.list.entries[id_at(v, p)].dir != v.list.entries[id_at(v, p - 1)].dir {
+				append(&f.sections, feed.Section{start, p - start})
+				start = p
+			}
+		}
+		if v.n > 0 do append(&f.sections, feed.Section{start, v.n - start})
+	} else {
+		append(&f.sections, feed.Section{0, v.n})
+	}
+	t0 := time.tick_now()
+	aspects := make([]f32, v.n, context.temp_allocator)
+	for &a, p in aspects do a = known_aspect(v, id_at(v, p))
+	feed.layout(f, grid_params(v), aspects)
+	if ms := time.duration_milliseconds(time.tick_since(t0)); v.opts.stats && ms > 2 {
+		fmt.eprintfln("layout %5.1f ms  %d images, %d sections, %d rows", ms, v.n, len(f.sections), len(f.rows))
+	}
+
+	if anchor >= 0 {
+		d := feed.cell(f, anchor).y - anchor_y - g.scroll
+		g.scroll += d
+		g.target += d
+	}
+	clamp_scroll(v)
+	g.refresh = true
+	v.dirty = true
+}
+
+max_scroll :: proc(v: ^Viewer) -> f32 {
+	return max(0, v.grid.feed.height - v.pts_h)
+}
+
+clamp_scroll :: proc(v: ^Viewer) {
+	g := &v.grid
+	g.scroll = clamp(g.scroll, 0, max_scroll(v))
+	g.target = clamp(g.target, 0, max_scroll(v))
+}
+
+scroll_to_selection :: proc(v: ^Viewer, animate := true) {
+	g := &v.grid
+	f := &g.feed
+	if v.cur >= len(f.cell_x) || len(f.rows) == 0 do return
+	r := feed.cell(f, v.cur)
+	top, bottom := r.y - GRID_GAP, r.y + r.h + GRID_GAP
+	// Show the section's header along with its first row, and the padding
+	// above the first row of all.
+	if g.folders && feed.in_first_row(f, v.cur) do top = r.y - HEADER_HEIGHT - GRID_GAP
+	if f.row_of[v.cur] == 0 do top = 0
+	g.coasting = false
+	from := g.target if g.animating else g.scroll
+	to := from
+	if top < from do to = top
+	else if bottom > from + v.pts_h do to = bottom - v.pts_h
+	to = clamp(to, 0, max_scroll(v))
+	if to == from do return
+	if animate {
+		g.target = to
+		g.animating = true
+	} else {
+		g.scroll, g.target = to, to
+		g.animating = false
+	}
+	v.dirty = true
+}
+
+grid_step :: proc(v: ^Viewer, dt: f32) {
+	g := &v.grid
+	if g.dirty do grid_relayout(v)
+	if g.animating {
+		x := g.scroll - g.target
+		anim.spring_step(&x, &g.vel, dt)
+		if abs(x) < 0.25 && abs(g.vel) < 5 {
+			g.scroll = g.target
+			g.vel = 0
+			g.animating = false
+		} else {
+			g.scroll = g.target + x
+		}
+		g.refresh = true
+		v.dirty = true
+	} else if g.coasting {
+		g.scroll += g.vel * dt
+		g.vel = anim.friction(g.vel, dt, COAST_FRICTION)
+		if g.scroll <= 0 || g.scroll >= max_scroll(v) || abs(g.vel) < COAST_MIN_SPEED {
+			g.coasting = false
+			g.vel = 0
+		}
+		g.scroll = clamp(g.scroll, 0, max_scroll(v))
+		g.target = g.scroll
+		g.refresh = true
+		v.dirty = true
+	}
+	refresh_thumbs(v)
+}
+
+grid_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
+	g := &v.grid
+	if se.mods & {.Cmd, .Ctrl} != {} {
+		if se.momentum != .None do return
+		dy := -se.dy if se.inverted else se.dy
+		set_row_height(v, g.row_height * math.exp(dy * (ROW_ZOOM_PER_POINT if se.precise else 0.1)))
+		return
+	}
+	// Like the swipe strip, the grid runs its own momentum from the finger
+	// velocity at lift-off rather than following the OS momentum events,
+	// so it behaves the same wherever scroll phases are available.
+	if se.momentum != .None do return
+	switch se.phase {
+	case .Began:
+		g.tracking = true
+		g.coasting, g.animating = false, false
+		g.vel = 0
+		anim.tracker_reset(&g.tracker)
+	case .Ended:
+		if g.tracking {
+			g.tracking = false
+			g.vel = anim.tracker_velocity(&g.tracker, se.time)
+			g.coasting = abs(g.vel) >= COAST_MIN_SPEED
+			v.dirty = true
+		}
+		return
+	case .Cancelled:
+		g.tracking = false
+		return
+	case .Changed, .None:
+	}
+	dy := se.dy if se.precise else se.dy * WHEEL_LINE
+	if dy == 0 do return
+	if g.tracking do anim.tracker_add(&g.tracker, se.time, -dy)
+	g.animating, g.coasting = false, false
+	g.vel = 0
+	g.scroll = clamp(g.scroll - dy, 0, max_scroll(v))
+	g.target = g.scroll
+	g.refresh = true
+	v.dirty = true
+}
+
+set_row_height :: proc(v: ^Viewer, want: f32) {
+	g := &v.grid
+	h := clamp(want, ROW_HEIGHT_MIN, ROW_HEIGHT_MAX)
+	if h == g.row_height do return
+	g.row_height = h
+	grid_relayout(v)
+	scroll_to_selection(v, animate = false)
+}
+
+toggle_folders :: proc(v: ^Viewer) {
+	v.grid.folders = !v.grid.folders
+	grid_relayout(v)
+	scroll_to_selection(v, animate = false)
+}
+
+// ---- selection ----
+
+select :: proc(v: ^Viewer, want: int, keep_column := false) {
+	if !keep_column do v.grid.has_desired = false
+	pos := clamp(want, 0, v.n - 1)
+	if pos == v.cur do return
+	v.cur = pos
+	watchdog_input(&v.watchdog, {kind = .Go, pos = v.cur})
+	scroll_to_selection(v)
+	set_title(v)
+	v.dirty = true
+}
+
+move_rows :: proc(v: ^Viewer, rows: int) {
+	g := &v.grid
+	if !g.has_desired {
+		g.desired_x = feed.center_x(&g.feed, v.cur)
+		g.has_desired = true
+	}
+	select(v, feed.step_rows(&g.feed, v.cur, rows, g.desired_x), keep_column = true)
+}
+
+move_page :: proc(v: ^Viewer, dir: int) {
+	f := &v.grid.feed
+	select(v, feed.page(f, v.cur, dir, v.pts_h, feed.center_x(f, v.cur)))
+}
+
+// Returns false to quit.
+grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
+	#partial switch key {
+	case .ESCAPE, .Q:
+		return false
+	case .RETURN, .KP_ENTER:
+		enter_image(v, v.cur)
+	case .LEFT, .H:
+		select(v, v.cur - 1)
+	case .RIGHT, .L:
+		select(v, v.cur + 1)
+	case .UP, .K:
+		move_rows(v, -1)
+	case .DOWN, .J:
+		move_rows(v, 1)
+	case .PAGEDOWN, .N:
+		move_page(v, 1)
+	case .PAGEUP, .P:
+		move_page(v, -1)
+	case .HOME:
+		select(v, 0)
+	case .END:
+		select(v, v.n - 1)
+	case .G:
+		select(v, v.n - 1 if shift else 0)
+	case .F:
+		if shift do toggle_folders(v)
+	case .EQUALS, .KP_PLUS:
+		set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)
+	case .MINUS, .KP_MINUS:
+		set_row_height(v, v.grid.row_height / ROW_ZOOM_STEP)
+	case ._0, .KP_0:
+		set_row_height(v, v.opts.thumb_size)
+	}
+	return true
+}
+
+// A click selects; a double click opens. x, y in points from the window's top left.
+grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
+	pos := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
+	if pos < 0 do return
+	select(v, pos)
+	if clicks == 2 do enter_image(v, pos)
+}
+
+grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
+	if begin {
+		v.grid.pinch_base = v.grid.row_height
+		return
+	}
+	set_row_height(v, v.grid.pinch_base * scale)
+}
+
+// ---- thumbnails ----
+
+thumb_px :: proc(v: ^Viewer) -> int {
+	return int(math.ceil(v.grid.row_height * (v.pix_w / v.pts_w) * THUMB_OVERSAMPLE))
+}
+
+// Requests missing thumbnails, visible rows first, and drops the ones that
+// scrolled out of the kept range.
+refresh_thumbs :: proc(v: ^Viewer) {
+	g := &v.grid
+	if !g.refresh || v.mode != .Grid || len(g.feed.cell_x) != v.n do return
+	g.refresh = false
+	margin := v.pts_h * THUMB_MARGIN
+	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
+	lo, end := feed.positions_in(&g.feed, g.scroll - margin, g.scroll + v.pts_h + margin)
+	hi := end - 1
+	if lo != g.lo || hi != g.hi {
+		g.lo, g.hi = lo, hi
+		loader_set_thumb_range(&v.loader, lo, hi)
+		far := make([dynamic]int, context.temp_allocator)
+		for id in g.thumbs {
+			if p := pos_of(v, id); p < lo || p > hi do append(&far, id)
+		}
+		for id in far {
+			_, t := delete_key(&g.thumbs, id)
+			gfx.texture_destroy(&v.r, &t.tex)
+		}
+	}
+
+	px := thumb_px(v)
+	want :: proc(v: ^Viewer, pos, px: int) {
+		g := &v.grid
+		id := id_at(v, pos)
+		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
+		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
+		g.requested[id] = px
+		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true)
+	}
+	for p in vis_lo ..< vis_end do want(v, p, px)
+	for p in vis_end ..= hi do want(v, p, px)
+	for p := vis_lo - 1; p >= lo; p -= 1 do want(v, p, px)
+}
+
+// Takes a finished thumbnail decode. Returns true when it uploaded a texture.
+add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
+	g := &v.grid
+	if asked, ok := g.requested[r.id]; ok && asked == r.max_px do delete_key(&g.requested, r.id)
+	if r.skipped {
+		g.refresh = true
+		return false
+	}
+	if r.err == .None || r.src_w > 0 {
+		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
+		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
+		set_aspect(v, r.id, aspect)
+	}
+	pos := pos_of(v, r.id)
+	if v.mode != .Grid || pos < g.lo || pos > g.hi do return false
+	if r.err != .None {
+		if !(r.id in g.logged) {
+			g.logged[r.id] = true
+			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
+		}
+		g.thumbs[r.id] = {err = r.err, max_px = r.max_px}
+		v.dirty = true
+		return false
+	}
+	t0 := time.tick_now()
+	tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
+	if !ok do return false
+	if old, had := &g.thumbs[r.id]; had do gfx.texture_destroy(&v.r, &old.tex)
+	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, max_px = r.max_px}
+	v.dirty = true
+	if v.opts.stats {
+		fmt.eprintfln("thumb  %6.1f ms  upload %5.1f ms  %dx%d  %s",
+			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)), r.w, r.h, path_of(v, r.id, context.temp_allocator))
+	}
+	return true
+}
+
+// ---- drawing ----
+
+@(private = "file")
+Thumb_Draw :: struct {
+	tex:  gfx.Texture,
+	rect: gfx.Rect,
+	uv:   gfx.UV_Basis,
+	xf:   ^color.Transform,
+}
+
+render_grid :: proc(v: ^Viewer) {
+	g := &v.grid
+	f := &g.feed
+	scale := v.pix_w / v.pts_w
+	px :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
+	draws := make([dynamic]Thumb_Draw, context.temp_allocator)
+
+	for bi := feed.block_at(f, g.scroll); bi < len(f.blocks) && f.blocks[bi].y <= g.scroll + v.pts_h; bi += 1 {
+		b := f.blocks[bi]
+		y0, y1 := px(b.y - g.scroll, scale), px(b.y + b.h - g.scroll, scale)
+		if b.kind == .Header {
+			layout_header(v, f.sections[b.index], y0, y1)
+			continue
+		}
+		row := f.rows[b.index]
+		for p in row.first ..< row.first + row.count {
+			x0, x1 := px(f.cell_x[p], scale), px(f.cell_x[p] + f.cell_w[p], scale)
+			t, ok := g.thumbs[id_at(v, p)]
+			if ok && t.tex.handle != nil {
+				rect := gfx.Rect{(x0 + x1) / v.pix_w - 1, 1 - (y0 + y1) / v.pix_h, (x1 - x0) / v.pix_w, (y1 - y0) / v.pix_h}
+				append(&draws, Thumb_Draw{t.tex, rect, crop_uv(t, (x1 - x0) / (y1 - y0)), t.transform})
+			} else {
+				ui.rect(&v.text, x0, y0, x1, y1, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)
+			}
+			if p == v.cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
+		}
+	}
+
+	ui.flush(&v.text, &v.r)
+	defer gfx.frame_end(&v.r)
+	if !gfx.frame_begin(&v.r, CLEAR_COLOR) {
+		ui.discard(&v.text)
+		return
+	}
+	for d in draws do gfx.draw_quad(&v.r, d.tex, d.rect, 1, d.uv, d.xf)
+	ui.render(&v.text, &v.r, v.pix_w, v.pix_h)
+}
+
+// Fills a cell of aspect `cell` with the upright image, cropping the overflow
+// evenly from both sides.
+@(private = "file")
+crop_uv :: proc(t: Thumb, cell: f32) -> gfx.UV_Basis {
+	w, h := f32(t.tex.w), f32(t.tex.h)
+	if gfx.swaps_axes(t.orientation) do w, h = h, w
+	img := w / h
+	uv := gfx.uv_oriented(t.orientation, 0)
+	sx, sy := f32(1), f32(1)
+	if img > cell do sx = cell / img
+	else do sy = img / cell
+	off := [2]f32{(1 - sx) / 2, (1 - sy) / 2}
+	return {uv.origin + off.x * uv.axis_x + off.y * uv.axis_y, uv.axis_x * sx, uv.axis_y * sy}
+}
+
+@(private = "file")
+ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32) {
+	c := ui.ACCENT
+	ui.rect(&v.text, x0, y0, x1, y0 + w, c)
+	ui.rect(&v.text, x0, y1 - w, x1, y1, c)
+	ui.rect(&v.text, x0, y0 + w, x0 + w, y1 - w, c)
+	ui.rect(&v.text, x1 - w, y0 + w, x1, y1 - w, c)
+}
+
+// The folder's path, for now. Breadcrumbs come with the Clay layer (#39).
+@(private = "file")
+layout_header :: proc(v: ^Viewer, s: feed.Section, y0, y1: f32) {
+	if v.list == nil || s.count == 0 do return
+	scale := v.pix_w / v.pts_w
+	size := math.round(HEADER_TEXT * scale)
+	pad := math.round(GRID_PADDING * scale)
+	dir := v.list.dirs[v.list.entries[id_at(v, s.first)].dir]
+	count := fmt.tprintf("%d", s.count)
+	cw := ui.width(&v.text, count, size)
+	y := math.round((y0 + y1) / 2 - ui.line_height(&v.text, size) / 2)
+	gap := math.round(16 * scale)
+	ui.text(&v.text, pad, y, ui.fit_left(&v.text, dir, size, v.pix_w - 2 * pad - cw - gap), size, ui.FG)
+	ui.text(&v.text, v.pix_w - pad, y, count, size, ui.DIM, .Right)
+}

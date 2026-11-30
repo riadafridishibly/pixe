@@ -14,6 +14,8 @@ Folders are scanned recursively; hidden files and folders are skipped.
 options:
   --no-recursive    only read the top level of each folder
   --strip-gap=PTS   gap between images while swiping (default 20)
+  --thumb-size=PTS  thumbnail row height (default 200)
+  --folders         group thumbnails by folder, with a header for each
   --stats           print scan, decode and frame timing to stderr
 `
 
@@ -24,13 +26,15 @@ Options :: struct {
 	size:         int,
 	threads:      int,
 	strip_gap:    f32,
+	thumb_size:   f32,
+	folders:      bool,
 	inputs:       [dynamic]string,
 }
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Info when !ODIN_DEBUG else .Debug)
 
-	opts := Options{size = 512, strip_gap = 20}
+	opts := Options{size = 512, strip_gap = 20, thumb_size = 200}
 	for arg in os.args[1:] {
 		switch {
 		case arg == "--bench-thumbs":
@@ -39,6 +43,11 @@ main :: proc() {
 			opts.stats = true
 		case arg == "--no-recursive":
 			opts.no_recursive = true
+		case arg == "--folders":
+			opts.folders = true
+		case strings.has_prefix(arg, "--thumb-size="):
+			ok: bool
+			if opts.thumb_size, ok = strconv.parse_f32(arg[len("--thumb-size="):]); !ok || opts.thumb_size <= 0 do bad_option(arg)
 		case strings.has_prefix(arg, "--size="):
 			ok: bool
 			if opts.size, ok = strconv.parse_int(arg[len("--size="):]); !ok || opts.size < 0 do bad_option(arg)
