@@ -6,9 +6,14 @@ import AK "vendor:darwin/AppKit"
 
 // Installs an NSEvent local monitor for scroll wheel events. It records the
 // phase and momentum phase that SDL discards, then passes the event on so
-// SDL still sees it. Returns true when phase-aware events are available.
+// SDL still sees it. It also counts smart zoom (two-finger double-tap),
+// which SDL ignores. Returns true when phase-aware events are available.
 scroll_install :: proc() -> bool {
 	handler := intrinsics.objc_block(proc "c" (ev: ^AK.Event) -> ^AK.Event {
+		if ev->type() == .SmartMagnify {
+			smart_zooms += 1
+			return ev
+		}
 		dx, dy := ev->scrollingDelta()
 		scroll_push(Scroll_Event {
 			dx       = f32(dx),
@@ -22,7 +27,7 @@ scroll_install :: proc() -> bool {
 		})
 		return ev
 	})
-	monitor := AK.Event_addLocalMonitorForEventsMatchingMask({.ScrollWheel}, handler)
+	monitor := AK.Event_addLocalMonitorForEventsMatchingMask({.ScrollWheel, .SmartMagnify}, handler)
 	return monitor != nil
 }
 

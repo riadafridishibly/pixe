@@ -16,7 +16,9 @@ ZOOM_MAX :: 50 // of fit; raised for an image whose actual size is further in
 ZOOM_KEY_STEP :: 1.25
 ZOOM_PER_WHEEL_LINE :: 0.1 // log zoom per line of a notched wheel
 ZOOM_PER_POINT :: 0.01 // log zoom per point of trackpad scroll
-ZOOM_SNAP :: 0.05 // a pinch ending this close to fit lands on fit
+ZOOM_SNAP :: 0.15 // a pinch ending below fit, or this far above it, lands on fit
+PINCH_RUBBER :: 0.35 // below fit, a pinch moves zoom this much (in log zoom)
+SMART_ZOOM_MIN :: 2 // smart zoom goes to actual pixels, or this much of fit if more
 PAN_PER_WHEEL_LINE :: 0.15 // of the window height
 PAN_KEY_STEP :: 0.1 // of the window size
 FULL_RADIUS :: 1 // full-size textures kept on each side of the current image
@@ -32,6 +34,11 @@ View :: struct {
 	target:    f32,
 	vel:       f32,
 	anchor:    [2]f32,
+
+	// During a pinch, `pinch` is the zoom the fingers ask for; below fit,
+	// the shown zoom follows it with resistance and springs back on release.
+	pinching:  bool,
+	pinch:     f32,
 
 	dragging:  bool,
 	label:     int, // zoom percent last put in the window title
@@ -132,9 +139,10 @@ zoom_at_pointer :: proc(v: ^Viewer, factor: f32) {
 	apply_zoom(v, s, pointer(v), v.view.zoom * factor)
 }
 
-// Keyboard zoom: eases toward `target` around the window center. Repeated
-// steps build on the target, so key repeat doesn't stall on the animation.
-zoom_animated :: proc(v: ^Viewer, target: f32, relative := false) {
+// Keyboard and smart zoom: eases toward `target`, keeping `anchor` (pixels
+// from the window center) fixed. Repeated steps build on the target, so key
+// repeat doesn't stall on the animation.
+zoom_animated :: proc(v: ^Viewer, target: f32, relative := false, anchor := [2]f32{}) {
 	s, ok := current_image(v)
 	if !ok do return
 	begin_view_change(v)
@@ -143,7 +151,7 @@ zoom_animated :: proc(v: ^Viewer, target: f32, relative := false) {
 	if !v.view.animating do v.view.vel = 0
 	v.view.animating = true
 	v.view.target = t
-	v.view.anchor = {}
+	v.view.anchor = anchor
 	v.dirty = true
 }
 
@@ -155,9 +163,48 @@ zoom_to_actual :: proc(v: ^Viewer) {
 	if s, ok := current_image(v); ok do zoom_animated(v, actual_zoom(v, s^))
 }
 
-// Lands on fit when a pinch ends close to it.
+// Below fit, the shown zoom follows the pinch with resistance: in log zoom,
+// PINCH_RUBBER of the way.
+@(private = "file")
+rubber :: proc(pinch: f32) -> f32 {
+	return pinch if pinch >= 1 else math.pow(pinch, PINCH_RUBBER)
+}
+
+pinch_begin :: proc(v: ^Viewer) {
+	v.view.pinching = true
+	// The inverse of rubber, so a pinch that starts below fit doesn't jump.
+	z := v.view.target if v.view.animating else v.view.zoom
+	v.view.pinch = z if z >= 1 else math.pow(z, 1 / PINCH_RUBBER)
+}
+
+pinch_update :: proc(v: ^Viewer, scale: f32) {
+	if !v.view.pinching do pinch_begin(v) // in case the begin event was missed
+	s, ok := current_image(v)
+	if !ok do return
+	v.view.pinch = clamp(v.view.pinch * scale, ZOOM_MIN, zoom_max(v, s^))
+	begin_view_change(v)
+	v.view.animating = false
+	apply_zoom(v, s, pointer(v), rubber(v.view.pinch))
+}
+
+// A pinch that ends below fit, or just above it, springs back to fit: zooming
+// out is how you get back to swiping between images.
 pinch_end :: proc(v: ^Viewer) {
-	if v.view.zoom != 1 && abs(v.view.zoom - 1) < ZOOM_SNAP do zoom_to_fit(v)
+	v.view.pinching = false
+	if v.view.zoom != 1 && v.view.zoom < 1 + ZOOM_SNAP do zoom_to_fit(v)
+}
+
+// Two-finger double-tap or double-click: from fit, zoom in on the pointer;
+// from anywhere else, back to fit.
+smart_zoom :: proc(v: ^Viewer) {
+	s, ok := current_image(v)
+	if !ok do return
+	z := v.view.target if v.view.animating else v.view.zoom
+	if z != 1 {
+		zoom_to_fit(v)
+	} else {
+		zoom_animated(v, max(actual_zoom(v, s^), SMART_ZOOM_MIN), anchor = pointer(v))
+	}
 }
 
 view_step :: proc(v: ^Viewer, dt: f32) {

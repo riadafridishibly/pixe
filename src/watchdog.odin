@@ -32,6 +32,7 @@ Input_Kind :: enum u8 {
 	Key,
 	Mouse_Down,
 	Mouse_Up,
+	Smart_Zoom,
 	Go, // the current image changed
 }
 
@@ -134,7 +135,9 @@ report :: proc(w: ^Watchdog, stuck: time.Duration) {
 		case .Key:
 			fmt.eprintfln("    %7.3f key scancode=%.0f", ago, r.x)
 		case .Mouse_Down, .Mouse_Up:
-			fmt.eprintfln("    %7.3f %v button=%.0f", ago, r.kind, r.x)
+			fmt.eprintfln("    %7.3f %v button=%.0f clicks=%.0f", ago, r.kind, r.x, r.y)
+		case .Smart_Zoom:
+			fmt.eprintfln("    %7.3f smart zoom", ago)
 		case .Go:
 			fmt.eprintfln("    %7.3f go -> %d", ago, r.pos)
 		}

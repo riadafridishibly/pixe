@@ -44,6 +44,17 @@ scroll_push :: proc "contextless" (ev: Scroll_Event) {
 	}
 }
 
+@(private)
+smart_zooms: int
+
+// Smart zoom gestures (two-finger double-tap) since the last call. Main
+// thread only, like scroll_drain.
+smart_zoom_drain :: proc() -> int {
+	n := smart_zooms
+	smart_zooms = 0
+	return n
+}
+
 // Events gathered since the last call. Only touched on the main thread:
 // SDL pumps the OS event queue there, which is where they get recorded.
 scroll_drain :: proc() -> []Scroll_Event {

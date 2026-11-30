@@ -54,7 +54,8 @@ Folders are scanned recursively. Hidden files and folders are skipped, and symli
 | Input | Action |
 |---|---|
 | Two-finger swipe | Move through images with momentum; pans when zoomed |
-| Pinch, `Cmd` + scroll | Zoom around the pointer (`Ctrl` + scroll also works) |
+| Pinch, `Cmd` + scroll | Zoom around the pointer (`Ctrl` + scroll also works). A pinch that ends below fit, or less than 15% above it, springs back to fit |
+| Two-finger double-tap, double-click | Zoom in on the pointer; again to go back to fit |
 | Mouse wheel | Next / previous image; pans when zoomed (`Shift` for sideways) |
 | Drag | Pan when zoomed |
 | `+` / `-` | Zoom in / out |

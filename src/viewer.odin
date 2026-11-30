@@ -205,6 +205,10 @@ run_viewer :: proc(opts: Options) -> bool {
 		}
 		watchdog_mark(wd, .Scroll)
 		for se in platform.scroll_drain() do on_scroll(&v, se)
+		for _ in 0 ..< platform.smart_zoom_drain() {
+			watchdog_input(wd, {kind = .Smart_Zoom})
+			smart_zoom(&v)
+		}
 		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
 		watchdog_mark(wd, .Results)
@@ -323,16 +327,25 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			rotate(v, -1 if shift else 1)
 		}
 	case .MOUSE_BUTTON_DOWN:
-		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button)})
-		if ev.button.button == SDL.BUTTON_LEFT && v.view.zoom > 1 do v.view.dragging = true
+		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
+		if ev.button.button == SDL.BUTTON_LEFT {
+			if ev.button.clicks == 2 {
+				v.view.dragging = false
+				smart_zoom(v)
+			} else if v.view.zoom > 1 {
+				v.view.dragging = true
+			}
+		}
 	case .MOUSE_BUTTON_UP:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Up, x = f32(ev.button.button)})
 		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
 	case .MOUSE_MOTION:
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
+	case .PINCH_BEGIN:
+		pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		zoom_at_pointer(v, ev.pinch.scale)
+		pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
 		pinch_end(v)
 	case .MOUSE_WHEEL:
