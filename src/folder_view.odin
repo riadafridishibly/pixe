@@ -51,6 +51,7 @@ Browse :: struct {
 	first:   int, // the level's own photos are positions first ..< first + count
 	count:   int,
 	sel:     int, // the selected folder tile; -1: the selection is the photo at v.cur
+	fresh:   bool, // cells changed meaning since the last layout
 }
 
 browse_init :: proc(v: ^Viewer) -> bool {
@@ -122,12 +123,17 @@ cell_center_pos :: proc(v: ^Viewer, c: int) -> int {
 // ---- levels ----
 
 // The folder the view starts at: the opened folder, or the top over several.
+// An opened folder inside another one is part of it.
 @(private = "file")
 browse_top :: proc(v: ^Viewer) -> string {
 	g := &v.grid
-	if len(g.roots) == 0 do return ""
-	for r in g.roots[1:] do if r.dir != g.roots[0].dir do return ""
-	return g.roots[0].dir
+	top := ""
+	for r in g.roots {
+		outer := g.roots[root_of(v, r.dir, outer = true)].dir
+		if top == "" do top = outer
+		else if outer != top do return ""
+	}
+	return top
 }
 
 @(private = "file")
@@ -147,6 +153,8 @@ browse_build :: proc(v: ^Viewer, level: string, from := "") {
 	l := v.list
 	b.level = level
 	b.built = true
+	b.fresh = true
+	reset_thumb_range(v)
 	clear(&b.folders)
 	b.count = 0
 
@@ -158,7 +166,7 @@ browse_build :: proc(v: ^Viewer, level: string, from := "") {
 		child, name: string
 		switch {
 		case level == "":
-			r := root_of(v, d)
+			r := root_of(v, d, outer = true)
 			if r < 0 {
 				class[i] = -2
 				continue
@@ -228,7 +236,7 @@ browse_crumbs :: proc(v: ^Viewer) -> []Crumb {
 	b := &v.grid.browse
 	out := make([dynamic]Crumb, context.temp_allocator)
 	if browse_top(v) == "" do append(&out, Crumb{label = ALL_FOLDERS, dir = "", go = true})
-	if b.level != "" do append(&out, ..path_crumbs(v, b.level))
+	if b.level != "" do append(&out, ..path_crumbs(v, b.level, outer = true))
 	return out[:]
 }
 
@@ -254,10 +262,8 @@ browse_show :: proc(v: ^Viewer, level: string) {
 	}
 	if b.built && level == b.level do return
 	browse_build(v, level, b.level if b.built else "")
-	grid_relayout(v)
-	g.scroll, g.target, g.animating, g.coasting = 0, 0, false, false
+	grid_relayout(v) // from the top
 	scroll_to_selection(v, animate = false)
-	g.refresh = true
 	set_title(v)
 	v.dirty = true
 }
@@ -283,7 +289,8 @@ toggle_browse :: proc(v: ^Viewer) {
 		browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 	} else {
 		b.sel = -1
-		v.grid.dirty = true
+		b.fresh = true
+		reset_thumb_range(v)
 	}
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)

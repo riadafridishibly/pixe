@@ -39,7 +39,8 @@ Path_UI :: struct {
 	layer:   ui.Layer,
 	pointer: [2]f32, // points
 	hits:    [dynamic]Path_Hit, // from the last layout
-	hover:   u32, // the element under the pointer, 0 for none
+	hover:      u32, // the element under the pointer, 0 for none
+	took_click: bool, // the last press went to a path, the bar or the pinned header
 }
 
 paths_init :: proc(v: ^Viewer) -> bool {
@@ -52,10 +53,11 @@ paths_destroy :: proc(v: ^Viewer) {
 }
 
 // The path of a folder of the list as segments, the last one its own name.
-// Paths start at the opened folder, or with --full-path at the root; a path
-// through the home folder starts with HOME_CRUMB in its place. Labels are
+// Paths start at the opened folder (the outermost one with `outer`, when
+// opened folders nest), or with --full-path at the root; a path through the
+// home folder starts with HOME_CRUMB in its place. Labels are
 // temp-allocated, dirs are slices of `dir` or of the opened folders.
-path_crumbs :: proc(v: ^Viewer, dir: string) -> []Crumb {
+path_crumbs :: proc(v: ^Viewer, dir: string, outer := false) -> []Crumb {
 	g := &v.grid
 	out := make([dynamic]Crumb, context.temp_allocator)
 	split :: proc(out: ^[dynamic]Crumb, path: string) {
@@ -63,7 +65,7 @@ path_crumbs :: proc(v: ^Viewer, dir: string) -> []Crumb {
 			if part != "" && part != "." do append(out, Crumb{label = part})
 		}
 	}
-	best := root_of(v, dir)
+	best := root_of(v, dir, outer)
 	if best < 0 {
 		split(&out, dir)
 		if len(out) == 0 do append(&out, Crumb{label = dir})

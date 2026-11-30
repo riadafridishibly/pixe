@@ -219,15 +219,18 @@ grid_params :: proc(v: ^Viewer) -> feed.Params {
 grid_relayout :: proc(v: ^Viewer) {
 	g := &v.grid
 	f := &g.feed
-	browse_follow(v) // the first layout after the scan
+	browse_follow(v) // the first layout after the scan, or back from image mode
 	g.dirty = false
 	n := cell_count(v)
-	// Cells don't move between layouts except when the scan finishes or the
-	// folder view changes folder, and then the old layout usually has a
-	// different length.
+	// Cells mean something else after the folder view changes folder or is
+	// turned on or off; the new layout starts at the top.
+	fresh := g.browse.fresh
+	g.browse.fresh = false
+	// Otherwise cells don't move between layouts except when the scan
+	// finishes, and then the old layout has a different length.
 	anchor := -1
 	anchor_y: f32
-	if len(f.rows) > 0 && len(f.cell_x) == n {
+	if !fresh && len(f.rows) > 0 && len(f.cell_x) == n {
 		first, end := feed.positions_in(f, g.scroll, g.scroll + v.pts_h)
 		cur := cur_cell(v)
 		anchor = cur if cur >= first && cur < end else first
@@ -264,7 +267,10 @@ grid_relayout :: proc(v: ^Viewer) {
 		fmt.eprintfln("layout %5.1f ms  %d images, %d sections, %d rows", ms, v.n, len(f.sections), len(f.rows))
 	}
 
-	if anchor >= 0 {
+	if fresh {
+		g.scroll, g.target, g.vel = 0, 0, 0
+		g.animating, g.coasting = false, false
+	} else if anchor >= 0 {
 		d := feed.cell(f, anchor).y - anchor_y - g.scroll
 		g.scroll += d
 		g.target += d
@@ -463,7 +469,7 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
 		if cmd && browsing(v) do browse_up(v)
 		else do move_rows(v, -1)
 	case .DOWN, .J:
-		if cmd do grid_open(v, cur)
+		if cmd && browsing(v) do grid_open(v, cur)
 		else do move_rows(v, 1)
 	case .PAGEDOWN, .N:
 		move_page(v, 1)
@@ -495,8 +501,13 @@ grid_open :: proc(v: ^Viewer, c: int) {
 
 // A click selects; a double click opens. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
-	if path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y) do return
-	c := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
+	g := &v.grid
+	// A path click moves the grid under the pointer; the rest of a double
+	// click mustn't open whatever is there now.
+	if clicks >= 2 && g.paths.took_click do return
+	g.paths.took_click = path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y)
+	if g.paths.took_click do return
+	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
 	if clicks == 2 do grid_open(v, c)
@@ -514,6 +525,15 @@ grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
 
 thumb_px :: proc(v: ^Viewer) -> int {
 	return int(math.ceil(v.grid.row_height * (v.pix_w / v.pts_w) * THUMB_OVERSAMPLE))
+}
+
+// Forgets the wanted range and drops queued thumbnails, for when cells
+// start showing other images.
+reset_thumb_range :: proc(v: ^Viewer) {
+	g := &v.grid
+	g.lo, g.hi = 0, -1
+	loader_set_thumb_range(&v.loader, g.lo, g.hi)
+	g.refresh = true
 }
 
 // Requests missing thumbnails, visible rows first, and marks the ones in the

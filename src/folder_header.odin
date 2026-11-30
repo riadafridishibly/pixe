@@ -64,13 +64,14 @@ roots_destroy :: proc(v: ^Viewer) {
 	delete(v.grid.home_name)
 }
 
-// The opened folder that dir is in, the innermost if they nest; -1 if none.
-root_of :: proc(v: ^Viewer, dir: string) -> int {
+// The opened folder that dir is in, the innermost if they nest (the
+// outermost with `outer`); -1 if none.
+root_of :: proc(v: ^Viewer, dir: string, outer := false) -> int {
 	g := &v.grid
 	best := -1
 	for r, i in g.roots {
 		if !under(dir, r.dir) do continue
-		if best < 0 || len(r.dir) > len(g.roots[best].dir) do best = i
+		if best < 0 || (len(r.dir) < len(g.roots[best].dir) if outer else len(r.dir) > len(g.roots[best].dir)) do best = i
 	}
 	return best
 }

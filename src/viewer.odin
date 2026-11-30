@@ -201,7 +201,10 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer ui.destroy(&v.text, &v.r)
 	if !chrome_init(&v) do return false
 	defer chrome_destroy(&v)
-	if !browse_init(&v) do return false
+	if !browse_init(&v) {
+		grid_destroy(&v) // registered further down, after the GPU is up
+		return false
+	}
 
 	shim := platform.scroll_install()
 	if !shim do log.warn("no scroll phase source; trackpad swipe disabled")
@@ -483,6 +486,12 @@ update_size :: proc(v: ^Viewer) {
 set_title :: proc(v: ^Viewer) {
 	if v.n == 0 {
 		SDL.SetWindowTitle(v.window, "pixe — no images")
+		return
+	}
+	// A folder tile selected in the folder view.
+	if b := &v.grid.browse; v.mode == .Grid && browsing(v) && b.sel >= 0 {
+		f := b.folders[b.sel]
+		SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — %s — %d photo%s", f.dir, f.count, "" if f.count == 1 else "s"))
 		return
 	}
 	path, _ := source_of(v, id_at(v, v.cur), context.temp_allocator)
