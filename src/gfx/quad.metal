@@ -23,7 +23,9 @@ vertex VOut vs_main(uint vid [[vertex_id]], constant QuadUniforms &u [[buffer(0)
 }
 
 fragment float4 fs_main(VOut in [[stage_in]],
+                        constant float &opacity [[buffer(0)]],
                         texture2d<float> tex [[texture(0)]],
                         sampler smp [[sampler(0)]]) {
-    return tex.sample(smp, in.uv);
+    float4 c = tex.sample(smp, in.uv);
+    return float4(c.rgb, c.a * opacity);
 }

@@ -29,7 +29,7 @@ The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `So
 
 ### Status
 
-- [ ] **Phase 0, spike** (in review, #29): SDL3 window, Metal quad renderer with mipmaps, turbojpeg decode on a worker pool straight into GPU staging buffers, and the momentum swipe strip ported from the Swift app. macOS trackpad scroll phases come from an NSEvent monitor because SDL3 drops them.
+- [x] **Phase 0, spike** (#29): SDL3 window, Metal quad renderer with mipmaps, turbojpeg decode on a worker pool straight into GPU staging buffers, and the momentum swipe strip ported from the Swift app. macOS trackpad scroll phases come from an NSEvent monitor because SDL3 drops them.
 - [ ] Phase 1, viewer: zoom and pan, EXIF orientation, ICC, prefetch
 - [ ] Phase 2, feed and caches: thumbnail grid with folder sections, disk cache, SQLite metadata
 - [ ] Phase 3, formats: HEIC, RAW, animation, WebP/AVIF
