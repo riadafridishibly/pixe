@@ -139,6 +139,7 @@ Viewer :: struct {
 	gesture:       Scroll_Gesture,
 	pinch_mode:    Mode, // the mode a pinch began in; it only applies there
 	watchdog:      Watchdog,
+	chrome:        Chrome,
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
@@ -196,6 +197,8 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer gfx.destroy(&v.r)
 	if !ui.init(&v.text, &v.r) do return false
 	defer ui.destroy(&v.text, &v.r)
+	if !chrome_init(&v) do return false
+	defer chrome_destroy(&v)
 
 	shim := platform.scroll_install()
 	if !shim do log.warn("no scroll phase source; trackpad swipe disabled")
@@ -256,7 +259,7 @@ run_viewer :: proc(opts: Options) -> bool {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		watchdog_mark(wd, .Scroll)
-		for se in platform.scroll_drain() do on_scroll(&v, se)
+		for se in platform.scroll_drain() do if !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
 			smart_zoom(&v)
@@ -276,6 +279,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		update_strip(&v, dt)
 		view_step(&v, dt)
 		view_title_tick(&v)
+		chrome_step(&v, dt)
 		if v.mode == .Grid do grid_step(&v, dt)
 
 		if v.dirty || animating {
@@ -302,7 +306,7 @@ initial_display :: proc() -> SDL.DisplayID {
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
 	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0) || v.view.animating ||
-		v.grid.animating || v.grid.coasting
+		v.grid.animating || v.grid.coasting || chrome_animating(v)
 }
 
 // Switches to the sorted list once the walk is over.
@@ -365,6 +369,8 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.state == .Tracking do cancel_swipe(v)
 		v.view.dragging = false
 		v.grid.tracking = false
+	case .WINDOW_MOUSE_LEAVE:
+		chrome_leave(v)
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
@@ -372,6 +378,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
+			if ev.key.scancode == .ESCAPE && v.chrome.info_open {
+				chrome_toggle_info(v)
+				break
+			}
 			if !can_show_grid(v) do return false
 			enter_grid(v)
 		case .RETURN, .KP_ENTER:
@@ -402,15 +412,16 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			rotate(v, -1 if shift else 1)
 		case .TAB:
 			if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, !v.raw_mode)
+		case .I:
+			chrome_toggle_info(v)
 		}
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
 		} else if ev.button.button == SDL.BUTTON_LEFT {
-			scale := v.pix_w / v.pts_w
-			if raw, hit := raw_switch_hit(v, ev.button.x * scale, ev.button.y * scale); hit {
-				set_raw_mode(v, raw)
+			if chrome_click(v, ev.button.x, ev.button.y) {
+				// taken by the controls
 			} else if ev.button.clicks == 2 {
 				v.view.dragging = false
 				smart_zoom(v)
@@ -422,6 +433,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		watchdog_input(&v.watchdog, {kind = .Mouse_Up, x = f32(ev.button.button)})
 		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
 	case .MOUSE_MOTION:
+		chrome_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
@@ -442,7 +454,8 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LCTRL, .RCTRL} != {} do mods += {.Ctrl}
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
-			on_scroll(v, {dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED})
+			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
+			if !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true
@@ -944,7 +957,7 @@ render :: proc(v: ^Viewer) {
 	nd := strip_layout(v, &draws)
 	// Card text goes into the atlas before the pass starts.
 	for d in draws[:nd] do layout_failure(v, d)
-	layout_raw_switch(v)
+	layout_chrome(v)
 	ui.flush(&v.text, &v.r)
 
 	defer gfx.frame_end(&v.r)

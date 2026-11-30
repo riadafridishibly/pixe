@@ -60,3 +60,40 @@ fragment float4 fs_color(VOut in [[stage_in]],
     float3 e = select(1.055 * pow(o, 1.0 / 2.4) - 0.055, 12.92 * o, o <= 0.0031308);
     return float4(e, c.a) * tint;
 }
+
+// Interface shapes: a rectangle with rounded corners, filled or as a border,
+// with edges smoothed over one pixel. Drawn with uv 0..1 across the quad.
+struct RoundUniforms {
+    float4 color;
+    float4 size;   // width, height in pixels
+    float4 radii;  // top left, top right, bottom right, bottom left
+    float4 border; // left, top, right, bottom widths; all 0 fills
+};
+
+// Signed distance from p to a box of half size h centered at 0, with corner
+// radius r, in pixels. Negative inside.
+static float round_box(float2 p, float2 h, float r) {
+    float2 q = abs(p) - h + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+static float corner(float2 p, float4 radii) {
+    return p.x < 0.0 ? (p.y < 0.0 ? radii.x : radii.w) : (p.y < 0.0 ? radii.y : radii.z);
+}
+
+fragment float4 fs_round(VOut in [[stage_in]], constant RoundUniforms &u [[buffer(0)]]) {
+    float2 size = u.size.xy;
+    float2 p = in.uv * size;
+    float2 c = p - size * 0.5;
+    float r = min(corner(c, u.radii), min(size.x, size.y) * 0.5);
+    float a = saturate(0.5 - round_box(c, size * 0.5, r));
+    if (any(u.border != 0.0)) {
+        float2 lo = u.border.xy;
+        float2 hi = size - u.border.zw;
+        float2 ic = p - (lo + hi) * 0.5;
+        float2 ih = max((hi - lo) * 0.5, 0.0);
+        float ir = max(r - max(max(u.border.x, u.border.y), max(u.border.z, u.border.w)), 0.0);
+        a *= saturate(0.5 + round_box(ic, ih, min(ir, min(ih.x, ih.y))));
+    }
+    return float4(u.color.rgb, u.color.a * a);
+}

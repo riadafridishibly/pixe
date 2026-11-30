@@ -32,7 +32,10 @@ Font :: enum u8 {
 
 // Codepoints in the icon font.
 Icon :: enum rune {
-	Home = 0xe0f5,
+	Home         = 0xe0f5,
+	Chevron_Left = 0xe06e,
+	Info         = 0xe0f9,
+	Close        = 0xe1b2,
 }
 
 @(private = "file")
@@ -82,10 +85,20 @@ Text :: struct {
 }
 
 @(private = "file")
+Quad_Kind :: enum u8 {
+	Glyph, // also solid rectangles, from the atlas's white block
+	Round,
+	Clip,
+	Unclip,
+}
+
+@(private = "file")
 Quad :: struct {
+	kind:           Quad_Kind,
 	x0, y0, x1, y1: f32,
 	uv:             [4]f32, // in atlas pixels, which survive the atlas growing
 	color:          Color,
+	shape:          gfx.Round,
 }
 
 init :: proc(t: ^Text, r: ^gfx.Renderer) -> bool {
@@ -145,7 +158,7 @@ text :: proc(t: ^Text, x, y: f32, s: string, size: f32, color: Color, align := A
 	for fs.TextIterNext(&t.fc, &it, &q) {
 		// Read the size per glyph: rasterizing this one may have grown the atlas.
 		aw, ah := f32(t.fc.width), f32(t.fc.height)
-		append(&t.quads, Quad{q.x0, q.y0, q.x1, q.y1, {q.s0 * aw, q.t0 * ah, q.s1 * aw, q.t1 * ah}, color})
+		append(&t.quads, Quad{x0 = q.x0, y0 = q.y0, x1 = q.x1, y1 = q.y1, uv = {q.s0 * aw, q.t0 * ah, q.s1 * aw, q.t1 * ah}, color = color})
 	}
 	return it.nextx - x if align == .Left else 0
 }
@@ -227,7 +240,23 @@ fit_right :: proc(t: ^Text, s: string, size, max_w: f32, font := Font.Mono) -> s
 // A solid rectangle, sampled from the white block fontstash keeps at the
 // atlas origin.
 rect :: proc(t: ^Text, x0, y0, x1, y1: f32, color: Color) {
-	append(&t.quads, Quad{x0, y0, x1, y1, {0.5, 0.5, 1.5, 1.5}, color})
+	append(&t.quads, Quad{x0 = x0, y0 = y0, x1 = x1, y1 = y1, uv = {0.5, 0.5, 1.5, 1.5}, color = color})
+}
+
+// A rectangle with rounded corners, filled, or only its border when
+// shape.border has a width. See gfx.Round.
+round_rect :: proc(t: ^Text, x0, y0, x1, y1: f32, color: Color, shape: gfx.Round) {
+	if x1 <= x0 || y1 <= y0 || color.a <= 0 do return
+	append(&t.quads, Quad{kind = .Round, x0 = x0, y0 = y0, x1 = x1, y1 = y1, color = color, shape = shape})
+}
+
+// Limits what is drawn after it to a rectangle, until clip_end. Doesn't nest.
+clip_begin :: proc(t: ^Text, x0, y0, x1, y1: f32) {
+	append(&t.quads, Quad{kind = .Clip, x0 = x0, y0 = y0, x1 = x1, y1 = y1})
+}
+
+clip_end :: proc(t: ^Text) {
+	append(&t.quads, Quad{kind = .Unclip})
 }
 
 // Uploads glyphs rasterized since the last flush. Call before frame_begin.
@@ -276,6 +305,8 @@ render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
 	defer clear(&t.quads)
 	if t.atlas.handle == nil do return
 	atlas_size := [4]f32{f32(t.atlas.w), f32(t.atlas.h), f32(t.atlas.w), f32(t.atlas.h)}
+	clipped := false
+	defer if clipped do gfx.clip_reset(r)
 	for q in t.quads {
 		rc := gfx.Rect {
 			(q.x0 + q.x1) / view_w - 1,
@@ -283,6 +314,18 @@ render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
 			(q.x1 - q.x0) / view_w,
 			(q.y1 - q.y0) / view_h,
 		}
-		gfx.draw_quad_uv(r, t.atlas, rc, gfx.uv_rect(q.uv / atlas_size), q.color)
+		switch q.kind {
+		case .Glyph:
+			gfx.draw_quad_uv(r, t.atlas, rc, gfx.uv_rect(q.uv / atlas_size), q.color)
+		case .Round:
+			gfx.draw_round(r, rc, {q.x1 - q.x0, q.y1 - q.y0}, q.shape, q.color)
+		case .Clip:
+			x0, y0 := int(q.x0), int(q.y0)
+			gfx.clip(r, x0, y0, int(q.x1) - x0, int(q.y1) - y0)
+			clipped = true
+		case .Unclip:
+			gfx.clip_reset(r)
+			clipped = false
+		}
 	}
 }

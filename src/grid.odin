@@ -164,6 +164,7 @@ can_show_grid :: proc(v: ^Viewer) -> bool {
 
 enter_grid :: proc(v: ^Viewer) {
 	v.mode = .Grid
+	chrome_reset(v)
 	stop_strip(v)
 	view_reset(v)
 	v.gesture = .None
@@ -326,8 +327,7 @@ grid_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 	g := &v.grid
 	if se.mods & {.Cmd, .Ctrl} != {} {
 		if se.momentum != .None do return
-		dy := -se.dy if se.inverted else se.dy
-		set_row_height(v, g.row_height * math.exp(dy * (ROW_ZOOM_PER_POINT if se.precise else 0.1)))
+		set_row_height(v, g.row_height * math.exp(zoom_dy(se) * (ROW_ZOOM_PER_POINT if se.precise else 0.1)))
 		return
 	}
 	// Like the swipe strip, the grid runs its own momentum from the finger
