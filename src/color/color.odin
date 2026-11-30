@@ -3,9 +3,10 @@
 //
 // Matrix/TRC profiles (Display P3, Adobe RGB, camera and display profiles)
 // become a Transform that the quad shader applies: decode the tone curve,
-// apply a 3x3 matrix to linear sRGB, encode sRGB. Profiles are parsed with
-// lcms2 on the decode workers and cached by a hash of their bytes, since
-// most photos in a library share a handful of profiles.
+// apply a 3x3 matrix to linear sRGB, encode sRGB. The rare LUT-based
+// profiles are converted by lcms2 on the CPU instead, in the decoded pixels.
+// Profiles are parsed with lcms2 on the decode workers and cached by a hash
+// of their bytes, since most photos in a library share a handful of them.
 package color
 
 import "base:runtime"
@@ -29,9 +30,17 @@ Transform :: struct {
 
 Status :: enum {
 	None, // no profile, or one that matches sRGB: draw as is
-	Converted,
-	Unsupported, // not RGB or gray, or a LUT-based profile
+	Gpu, // matrix/TRC: the shader converts with `gpu`
+	Cpu, // LUT-based: convert() converts the pixels with lcms2
+	Unsupported, // not RGB or gray (CMYK, Lab), or a gray LUT profile
 	Damaged,
+}
+
+// How to show an image with a given embedded profile.
+Profile :: struct {
+	status: Status,
+	gpu:    ^Transform, // set for .Gpu
+	cpu:    rawptr, // cmsHTRANSFORM, RGBA8 to RGBA8 in place; set for .Cpu
 }
 
 // A message for the log when the image is shown without its profile.
@@ -45,76 +54,114 @@ warning :: proc(s: Status) -> string {
 	return ""
 }
 
-// The transform for an embedded profile; nil unless status is .Converted.
-// Thread-safe. Transforms live for the rest of the program.
-lookup :: proc(icc: []u8) -> (xf: ^Transform, status: Status) {
-	if len(icc) == 0 do return nil, .None
+// The cached Profile for embedded profile bytes. Thread-safe. Transforms
+// live for the rest of the program.
+lookup :: proc(icc: []u8) -> Profile {
+	if len(icc) == 0 do return {}
 	key := hash.fnv64a(icc) ~ u64(len(icc))
 
+	{
+		sync.guard(&cache_mutex)
+		if p, ok := cache[key]; ok do return p
+	}
+	// Built outside the lock so other workers don't wait: a matrix/TRC
+	// profile takes under a millisecond, a LUT profile about 25 ms. Two
+	// workers may build the same one; the first stored wins.
+	p := build(icc, runtime.heap_allocator())
 	sync.guard(&cache_mutex)
-	if cache == nil do cache = make(map[u64]Entry, runtime.heap_allocator())
-	if e, ok := cache[key]; ok do return e.xf, e.status
-	// Built under the lock: a miss costs well under a millisecond and is rare,
-	// and this keeps two workers from building the same profile.
-	xf, status = build(icc, runtime.heap_allocator())
-	cache[key] = {xf, status}
-	return
+	if cache == nil do cache = make(map[u64]Profile, runtime.heap_allocator())
+	if q, ok := cache[key]; ok {
+		destroy(&p, runtime.heap_allocator())
+		return q
+	}
+	cache[key] = p
+	return p
 }
 
-@(private)
-Entry :: struct {
-	xf:     ^Transform,
-	status: Status,
-}
-
-@(private) cache: map[u64]Entry
+@(private) cache: map[u64]Profile
 @(private) cache_mutex: sync.Mutex
 
-// Parses `icc` with lcms2. Relative colorimetric, as for matrix/TRC profiles:
+// Converts decoded RGBA8 pixels from `src` to sRGB in `dst`, which may be
+// the same memory, for a profile that needs the CPU; alpha is copied. Safe
+// to call from several threads at once with the same profile.
+convert :: proc(p: Profile, src, dst: []u8) {
+	assert(p.status == .Cpu && len(dst) >= len(src))
+	cmsDoTransform(p.cpu, raw_data(src), raw_data(dst), u32(len(src) / 4))
+}
+
+// Frees what build() made with a plain allocator; for tests and tools.
+// Profiles from lookup() are shared and never freed.
+destroy :: proc(p: ^Profile, allocator := context.allocator) {
+	free(p.gpu, allocator)
+	if p.cpu != nil do cmsDeleteTransform(p.cpu)
+	p^ = {}
+}
+
+// Parses `icc` with lcms2, relative colorimetric. For matrix/TRC profiles
 // both sides' colorants are already adapted to the D50 PCS, so the matrix is
 // sRGB's colorants inverted times the source's, as lcms2 builds it.
-build :: proc(icc: []u8, allocator := context.allocator) -> (xf: ^Transform, status: Status) {
+build :: proc(icc: []u8, allocator := context.allocator) -> Profile {
 	h := cmsOpenProfileFromMem(raw_data(icc), u32(len(icc)))
-	if h == nil do return nil, .Damaged
+	if h == nil do return {status = .Damaged}
 	defer cmsCloseProfile(h)
 
 	space := cmsGetColorSpace(h)
-	if space != SIG_RGB && space != SIG_GRAY do return nil, .Unsupported
+	if space != SIG_RGB && space != SIG_GRAY do return {status = .Unsupported}
 	switch cmsGetDeviceClass(h) {
 	case SIG_LINK_CLASS, SIG_ABSTRACT_CLASS, SIG_NAMED_COLOR_CLASS:
-		return nil, .Unsupported
+		return {status = .Unsupported}
 	}
-	// An AToB tag takes precedence over the matrix/TRC tags.
-	if cmsIsCLUT(h, INTENT_RELATIVE_COLORIMETRIC, LCMS_USED_AS_INPUT) != 0 do return nil, .Unsupported
-	if cmsIsMatrixShaper(h) == 0 do return nil, .Damaged
+	// A LUT takes precedence over the matrix/TRC tags. These are the tags
+	// lcms2 reads for relative colorimetric input: D2B1, else A2B1, else A2B0.
+	// (cmsIsCLUT checks only A2B1.)
+	if cmsIsTag(h, SIG_D2B1) != 0 || cmsIsTag(h, SIG_A2B1) != 0 || cmsIsTag(h, SIG_A2B0) != 0 {
+		// Gray JPEGs decode to RGBA, which a gray LUT transform can't take.
+		if space != SIG_RGB do return {status = .Unsupported}
+		srgb := cmsCreate_sRGBProfile()
+		defer cmsCloseProfile(srgb)
+		// For 8-bit data lcms2 precomputes the whole conversion into a grid and
+		// interpolates in it, which strays most near black, where sRGB is
+		// steep. HIGHRESPRECALC (49 points instead of 33) takes 23 ms to build
+		// and 0.7 MB; on a coarse test profile it keeps 99.6% of values within
+		// 2 levels of lcms2's float path, against 99.1%. Larger grids gain
+		// little: 129 points takes 390 ms and 13 MB for 99.9%. Converting runs
+		// about 150 ms per 12 MP on an M3 at any grid size. NOCACHE lets
+		// workers share the transform; COPY_ALPHA carries alpha across when
+		// converting into another buffer.
+		flags: u32 = cmsFLAGS_NOCACHE | cmsFLAGS_HIGHRESPRECALC | cmsFLAGS_COPY_ALPHA
+		xf := cmsCreateTransform(h, TYPE_RGBA_8, srgb, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, flags)
+		if xf == nil do return {status = .Damaged}
+		return {status = .Cpu, cpu = xf}
+	}
+	if cmsIsMatrixShaper(h) == 0 do return {status = .Damaged}
 
 	t: Transform
 	m := matrix[3, 3]f64{1, 0, 0, 0, 1, 0, 0, 0, 1}
 	if space == SIG_RGB {
 		src, ok := read_colorants(h)
-		if !ok do return nil, .Damaged
+		if !ok do return {status = .Damaged}
 		m = linalg.inverse(srgb_colorants()) * src
 		for curve, ch in ([3]u32{SIG_RED_TRC, SIG_GREEN_TRC, SIG_BLUE_TRC}) {
-			if !read_curve(h, curve, &t, ch) do return nil, .Damaged
+			if !read_curve(h, curve, &t, ch) do return {status = .Damaged}
 		}
 	} else {
 		// Gray: Y relative to the white is linear sRGB with R = G = B.
 		for ch in 0 ..< 3 {
-			if !read_curve(h, SIG_GRAY_TRC, &t, ch) do return nil, .Damaged
+			if !read_curve(h, SIG_GRAY_TRC, &t, ch) do return {status = .Damaged}
 		}
 	}
 	for row in 0 ..< 3 {
 		for col in 0 ..< 3 {
 			v := m[row, col]
-			if math.is_nan(v) || math.is_inf(v) do return nil, .Damaged
+			if math.is_nan(v) || math.is_inf(v) do return {status = .Damaged}
 			t.rows[row][col] = f32(v)
 		}
 	}
-	if is_identity(&t) do return nil, .None
+	if is_identity(&t) do return {}
 
-	xf = new(Transform, allocator)
+	xf := new(Transform, allocator)
 	xf^ = t
-	return xf, .Converted
+	return {status = .Gpu, gpu = xf}
 }
 
 // The shader's math on the CPU, for tests and the identity check. `rgb` is
@@ -199,7 +246,13 @@ CIE_XYZ :: struct {
 }
 
 @(private) INTENT_RELATIVE_COLORIMETRIC :: 1
-@(private) LCMS_USED_AS_INPUT :: 0
+@(private) TYPE_RGBA_8 :: 0x40099
+@(private) cmsFLAGS_NOCACHE :: 0x40
+@(private) cmsFLAGS_HIGHRESPRECALC :: 0x400
+@(private) cmsFLAGS_COPY_ALPHA :: 0x04000000
+@(private) SIG_A2B0 :: 0x41324230
+@(private) SIG_A2B1 :: 0x41324231
+@(private) SIG_D2B1 :: 0x44324231
 @(private) SIG_RGB :: 0x52474220
 @(private) SIG_GRAY :: 0x47524159
 @(private) SIG_LINK_CLASS :: 0x6C696E6B
@@ -220,7 +273,10 @@ foreign lcms {
 	cmsCloseProfile :: proc(h: rawptr) -> c.int ---
 	cmsGetColorSpace :: proc(h: rawptr) -> u32 ---
 	cmsGetDeviceClass :: proc(h: rawptr) -> u32 ---
-	cmsIsCLUT :: proc(h: rawptr, intent: u32, direction: u32) -> c.int ---
+	cmsIsTag :: proc(h: rawptr, sig: u32) -> c.int ---
+	cmsCreateTransform :: proc(input: rawptr, in_fmt: u32, output: rawptr, out_fmt: u32, intent: u32, flags: u32) -> rawptr ---
+	cmsDoTransform :: proc(t: rawptr, input: rawptr, output: rawptr, n: u32) ---
+	cmsDeleteTransform :: proc(t: rawptr) ---
 	cmsIsMatrixShaper :: proc(h: rawptr) -> c.int ---
 	cmsReadTag :: proc(h: rawptr, sig: u32) -> rawptr ---
 	cmsEvalToneCurveFloat :: proc(curve: rawptr, v: f32) -> f32 ---

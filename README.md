@@ -24,7 +24,7 @@ The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `So
 | Windows, input, dialogs | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
-| Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB |
+| Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Other formats | libpng, ImageIO / libheif for HEIC, flashraw for RAW, SDL3_image for the rest (planned) |
 | UI | Clay for layout, existing shaders for drawing (planned) |
 

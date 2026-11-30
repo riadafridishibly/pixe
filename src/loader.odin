@@ -157,9 +157,9 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
 	res.warning, j.warning = j.warning, ""
-	status: color.Status
-	res.transform, status = color.lookup(j.icc)
-	if msg := color.warning(status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
+	profile := color.lookup(j.icc)
+	res.transform = profile.gpu
+	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
 
 	dst: []u8
 	if l.device != nil {
@@ -173,7 +173,17 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 		res.pixels = make([]u8, j.w * j.h * 4)
 		dst = res.pixels
 	}
-	res.err, res.detail = decode.jpeg_decode(&j, dst)
+	if profile.status == .Cpu {
+		// LUT-based profile: lcms2 converts the pixels here. Upload buffers
+		// are write-combined, so slow to read back; decode to the heap and
+		// let lcms2 only write into `dst`.
+		tmp := make([]u8, j.w * j.h * 4)
+		defer delete(tmp)
+		res.err, res.detail = decode.jpeg_decode(&j, tmp)
+		if res.err == .None do color.convert(profile, tmp, dst)
+	} else {
+		res.err, res.detail = decode.jpeg_decode(&j, dst)
+	}
 	if l.device != nil do gfx.staging_unmap(l.device, res.staging)
 	if res.err != .None do release_pixels(l, &res)
 	return

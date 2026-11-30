@@ -89,7 +89,7 @@ main :: proc() {
 			return f64(c) / n * 100
 		}
 		fmt.printf("%-28s %-11v %6d %9.4f %8.3f%% %8.3f%% %8.3f%%", base(path), status, worst, f64(sum) / n, pct(hist, 0, n), pct(hist, 1, n), pct(hist, 2, n))
-		if status == .Converted {
+		if status == .Gpu || status == .Cpu {
 			lmax, lmean := vs_lcms2(path, icc, px)
 			fmt.printf("   %d, %.4f", lmax, lmean)
 		}
@@ -161,14 +161,25 @@ render :: proc(r: ^gfx.Renderer, path: string) -> (px: []u8, w, h: int, status: 
 	}
 	defer decode.jpeg_close(&j)
 	w, h = j.w, j.h
-	xf: ^color.Transform
-	xf, status = color.lookup(j.icc)
+	profile := color.lookup(j.icc)
+	status = profile.status
 	icc = make([]u8, len(j.icc))
 	copy(icc, j.icc)
 
 	s, mapped, sok := gfx.staging_create(r.device, w, h)
 	if !sok do return
-	derr, ddetail := decode.jpeg_decode(&j, mapped)
+	// As the loader does: decode to the heap first when lcms2 converts, since
+	// the mapped upload buffer is slow to read.
+	derr: decode.Error
+	ddetail: string
+	if status == .Cpu {
+		tmp := make([]u8, len(mapped))
+		defer delete(tmp)
+		derr, ddetail = decode.jpeg_decode(&j, tmp)
+		if derr == .None do color.convert(profile, tmp, mapped)
+	} else {
+		derr, ddetail = decode.jpeg_decode(&j, mapped)
+	}
 	delete(ddetail)
 	gfx.staging_unmap(r.device, s)
 	if derr != .None {
@@ -193,7 +204,7 @@ render :: proc(r: ^gfx.Renderer, path: string) -> (px: []u8, w, h: int, status: 
 	ct := SDL.GPUColorTargetInfo{texture = target, clear_color = {0, 0, 0, 1}, load_op = .CLEAR, store_op = .STORE}
 	r.pass = SDL.BeginGPURenderPass(r.cmd, &ct, 1, nil)
 	r.bound = nil
-	gfx.draw_quad(r, tex, {0, 0, 1, 1}, 1, gfx.UV_FULL, xf)
+	gfx.draw_quad(r, tex, {0, 0, 1, 1}, 1, gfx.UV_FULL, profile.gpu)
 	SDL.EndGPURenderPass(r.pass)
 	r.pass = nil
 	cp := SDL.BeginGPUCopyPass(r.cmd)
