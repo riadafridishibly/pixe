@@ -59,7 +59,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 				}
 				files += 1
 				if is_supported(name) && !(job.skip_start && name == s.skip_name) {
-					append(names, Found{strings.clone(name, context.temp_allocator), stat})
+					append(names, Found{name = strings.clone(name, context.temp_allocator), stat = stat})
 				}
 			}
 		}

@@ -44,6 +44,7 @@ Error :: enum {
 	Header,
 	Decode,
 	Too_Large,
+	No_Preview, // a RAW file without an embedded JPEG we can show
 	Gpu_Memory, // set by callers that decode into GPU buffers
 }
 
@@ -56,11 +57,13 @@ error_message :: proc(e: Error) -> string {
 	case .Empty:
 		return "The file is empty"
 	case .Header:
-		return "Not a JPEG, or its header is damaged"
+		return "Not a JPEG or RAW file, or its header is damaged"
 	case .Decode:
 		return "The image data is damaged"
 	case .Too_Large:
 		return "The image is too large to show"
+	case .No_Preview:
+		return "This RAW file has no preview that can be shown"
 	case .Gpu_Memory:
 		return "Not enough GPU memory for this image"
 	}
@@ -89,6 +92,12 @@ Jpeg :: struct {
 jpeg_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false) -> (j: Jpeg, err: Error, detail: string) {
 	data, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil do return {}, .Read, strings.clone(os.error_string(rerr))
+	return jpeg_open_data(data, max_px, limit_px, by_short)
+}
+
+// The same for JPEG bytes already in memory, which the Jpeg takes over
+// (context.allocator).
+jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false) -> (j: Jpeg, err: Error, detail: string) {
 	if len(data) == 0 {
 		delete(data)
 		return {}, .Empty, ""

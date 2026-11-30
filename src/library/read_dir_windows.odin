@@ -30,7 +30,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 			files += 1
 			if is_supported(fi.name) && !(job.skip_start && fi.name == s.skip_name) {
 				stat := Stat{fi.size, time.to_unix_nanoseconds(fi.modification_time)}
-				append(names, Found{strings.clone(fi.name, context.temp_allocator), stat})
+				append(names, Found{name = strings.clone(fi.name, context.temp_allocator), stat = stat})
 			}
 		}
 	}

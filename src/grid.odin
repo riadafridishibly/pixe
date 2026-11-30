@@ -10,6 +10,7 @@ import "color"
 import "decode"
 import "feed"
 import "gfx"
+import "library"
 import "platform"
 import "ui"
 import SDL "vendor:sdl3"
@@ -43,6 +44,10 @@ THUMB_BUDGET :: 512 << 20 // bytes of all thumbnail textures; the wanted range i
 THUMB_BUDGET_IMAGE :: 128 << 20 // the same while an image is open, besides the rows on screen
 UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
 THUMB_COST_IMAGE :: 4
+BADGE_LABEL :: "RAW"
+BADGE_TEXT :: 9 // points
+BADGE_INSET :: 5
+BADGE_BG :: ui.Color{0, 0, 0, 0.6}
 HEADER_BATCH :: 250 * time.Millisecond // header results away from the view wait this long, so they go in together
 
 Mode :: enum u8 {
@@ -629,6 +634,7 @@ render_grid :: proc(v: ^Viewer) {
 			} else {
 				ui.rect(&v.text, x0, y0, x1, y1, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)
 			}
+			if library.has_raw(v.list, id_at(v, p)) do raw_badge(v, x0, y0, x1, y1, scale)
 			if p == v.cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
 		}
 	}
@@ -657,6 +663,22 @@ crop_uv :: proc(t: Thumb, cell: f32) -> gfx.UV_Basis {
 	else do sy = img / cell
 	off := [2]f32{(1 - sx) / 2, (1 - sy) / 2}
 	return {uv.origin + off.x * uv.axis_x + off.y * uv.axis_y, uv.axis_x * sx, uv.axis_y * sy}
+}
+
+// "RAW" in the bottom left corner of a cell, for images with RAW data. Left
+// out of cells too small to hold it.
+@(private = "file")
+raw_badge :: proc(v: ^Viewer, x0, y0, x1, y1, scale: f32) {
+	size := BADGE_TEXT * scale
+	pad_x, pad_y, inset := math.round(4 * scale), math.round(2 * scale), math.round(BADGE_INSET * scale)
+	w := math.round(ui.width(&v.text, BADGE_LABEL, size, .Semibold)) + 2 * pad_x
+	h := math.round(ui.cap_height(&v.text, size, .Semibold)) + 2 * pad_y + 2 * scale
+	if w + 2 * inset > x1 - x0 || h + 2 * inset > (y1 - y0) / 2 do return
+	bx, by := x0 + inset, y1 - inset - h
+	ui.rect(&v.text, bx, by, bx + w, by + h, BADGE_BG)
+	// Center the capitals in the box.
+	top := by + math.round((h - ui.cap_height(&v.text, size, .Semibold)) / 2) - (ui.ascender(&v.text, size, .Semibold) - ui.cap_height(&v.text, size, .Semibold))
+	ui.text(&v.text, bx + pad_x, math.round(top), BADGE_LABEL, size, ui.FG, font = .Semibold)
 }
 
 @(private = "file")

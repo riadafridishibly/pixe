@@ -59,7 +59,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 				// Followed for links, so it describes the image itself.
 				if posix.fstatat(posix.dirfd(d), cname, &st, {}) != .OK do continue
 				stat := Stat{i64(st.st_size), i64(st.st_mtim.tv_sec) * 1e9 + i64(st.st_mtim.tv_nsec)}
-				append(names, Found{strings.clone(name, context.temp_allocator), stat})
+				append(names, Found{name = strings.clone(name, context.temp_allocator), stat = stat})
 			}
 		}
 	}

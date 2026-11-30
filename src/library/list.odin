@@ -5,10 +5,22 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-// Phase 0 handles JPEG only.
 is_supported :: proc(name: string) -> bool {
+	return is_jpeg(name) || is_raw(name)
+}
+
+is_jpeg :: proc(name: string) -> bool {
 	ext := filepath.ext(name)
 	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg")
+}
+
+// TIFF-based RAW formats whose embedded JPEG previews decode/raw.odin finds.
+RAW_EXTENSIONS :: [?]string{".dng", ".arw", ".cr2", ".nef", ".nrw"}
+
+is_raw :: proc(name: string) -> bool {
+	ext := filepath.ext(name)
+	for r in RAW_EXTENSIONS do if strings.equal_fold(ext, r) do return true
+	return false
 }
 
 // Image paths kept as a directory table plus file names, so each folder's
@@ -25,7 +37,11 @@ List :: struct {
 Entry :: struct {
 	dir:   u32,
 	name:  string,
-	using stat: Stat,
+	// The other file of a RAW+JPEG pair with the same name in the same
+	// folder: the RAW when `name` is the JPEG, or the JPEG when `name` is a
+	// RAW opened on its own. "" when there is none.
+	twin:  string,
+	using stat: Stat, // of `name`
 }
 
 // What the disk cache checks to tell whether a file changed since it was read.
@@ -51,9 +67,20 @@ list_add_dir :: proc(l: ^List, dir: string) -> u32 {
 	return u32(len(l.dirs) - 1)
 }
 
-list_add :: proc(l: ^List, dir: u32, name: string, stat: Stat) -> int {
-	append(&l.entries, Entry{dir, strings.clone(name, virtual.arena_allocator(&l.arena)), stat})
+list_add :: proc(l: ^List, dir: u32, name: string, stat: Stat, twin := "") -> int {
+	a := virtual.arena_allocator(&l.arena)
+	append(&l.entries, Entry{dir, strings.clone(name, a), strings.clone(twin, a) if twin != "" else "", stat})
 	return len(l.entries) - 1
+}
+
+list_set_twin :: proc(l: ^List, id: int, twin: string) {
+	l.entries[id].twin = strings.clone(twin, virtual.arena_allocator(&l.arena))
+}
+
+// Whether an entry has RAW data: it is a RAW file, or a JPEG with a RAW twin.
+has_raw :: proc(l: ^List, id: int) -> bool {
+	e := l.entries[id]
+	return e.twin != "" || is_raw(e.name)
 }
 
 list_len :: proc(l: ^List) -> int {
