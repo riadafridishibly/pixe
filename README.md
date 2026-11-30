@@ -14,7 +14,7 @@ A fast image viewer with a justified thumbnail grid and a momentum swipe strip, 
 >
 > This is v2, a rewrite. The original Swift and Metal app was never released and is kept on the [`main`](https://github.com/riadafridishibly/pixe/tree/main) branch for reference.
 
-JPEG is supported, and RAW files through their embedded previews: DNG, ARW, CR2, NEF, NRW, PEF and SRW. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge. Developing the RAW data itself is planned in [#46](https://github.com/riadafridishibly/pixe/issues/46).
+JPEG is supported, and RAW files through their embedded previews: DNG, ARW, CR2, NEF and NRW. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge. Developing the RAW data itself is planned in [#46](https://github.com/riadafridishibly/pixe/issues/46).
 
 ## Install (macOS)
 

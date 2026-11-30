@@ -284,3 +284,46 @@ raw_preview_decodes :: proc(t: ^testing.T) {
 	defer delete(ddetail)
 	testing.expect_value(t, derr, Error.None)
 }
+
+// A preview whose stored length cuts off its image data loses to a smaller
+// one that's whole.
+@(test)
+raw_preview_skips_truncated :: proc(t: ^testing.T) {
+	t_ := tiff_begin(true)
+	big := fake_jpeg(4000, 3000)
+	small := fake_jpeg(1600, 1200)
+	big_at := blob(&t_, big)
+	small_at := blob(&t_, small)
+	ifd1 := ifd(&t_, {{0x0201, LONG, 1, small_at}, {0x0202, LONG, 1, u32(len(small))}})
+	// Ends before FF D9.
+	ifd0 := ifd(&t_, {{0x0201, LONG, 1, big_at}, {0x0202, LONG, 1, u32(len(big) - 4)}}, next = ifd1)
+	data := tiff_end(&t_, ifd0)
+	defer delete(data)
+	p, ok := preview_of(t, "truncated", data)
+	testing.expect(t, ok)
+	testing.expect_value(t, p.w, 1600)
+}
+
+// Without an Orientation tag in IFD0, the preview's own Exif one is used.
+@(test)
+raw_preview_orientation_from_preview :: proc(t: ^testing.T) {
+	exif := slice_of(
+		'E', 'x', 'i', 'f', 0, 0,
+		'M', 'M', 0, 42, 0, 0, 0, 8,
+		0, 1,
+		0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0,
+		0, 0, 0, 0,
+	)
+	jpeg := make([dynamic]u8, context.temp_allocator)
+	append(&jpeg, 0xFF, 0xD8, 0xFF, 0xE1, 0, u8(len(exif) + 2))
+	append(&jpeg, ..exif)
+	append(&jpeg, ..fake_jpeg(640, 480)[2:])
+	t_ := tiff_begin(true)
+	at := blob(&t_, jpeg[:])
+	ifd0 := ifd(&t_, {{0x0201, LONG, 1, at}, {0x0202, LONG, 1, u32(len(jpeg))}})
+	data := tiff_end(&t_, ifd0)
+	defer delete(data)
+	p, ok := preview_of(t, "exif-orientation", data)
+	testing.expect(t, ok)
+	testing.expect_value(t, p.orientation, 8)
+}

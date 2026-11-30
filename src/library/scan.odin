@@ -93,7 +93,10 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 		s.skip_name = s.list.entries[s.start_id].name
 		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), false, int(id), true, false})
 	} else {
+		// Image arguments are grouped by folder so RAW+JPEG pairs among them
+		// fold together, as they do in a scanned folder.
 		file_dirs := make(map[string]u32, allocator = context.temp_allocator)
+		files := make(map[u32][dynamic]Found, allocator = context.temp_allocator)
 		for arg in args {
 			if os.is_directory(arg) {
 				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), recursive, -1, false, false})
@@ -104,9 +107,14 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 				if !found {
 					id = list_add_dir(&s.list, dir)
 					file_dirs[dir] = id
+					files[id] = make([dynamic]Found, context.temp_allocator)
 				}
-				list_add(&s.list, id, name, stat_file(arg))
+				append(&files[id], Found{name = name, stat = stat_file(arg)})
 			}
+		}
+		for id, &names in files {
+			pair_twins(&names, "")
+			for n in names do list_add(&s.list, id, n.name, n.stat, n.twin)
 		}
 	}
 	s.coordinator = thread.create_and_start_with_poly_data(s, coordinate)
@@ -177,6 +185,8 @@ pair_twins :: proc(names: ^[dynamic]Found, start: string) -> (start_twin: string
 	for n, i in names^ do if is_jpeg(n.name) do jpegs[stem(n.name)] = i
 	if start != "" && is_jpeg(start) do jpegs[stem(start)] = START
 	start_raw := stem(start) if start != "" && is_raw(start) else ""
+	// That JPEG goes to the start file, so no other RAW can fold into it.
+	if start_raw != "" do delete_key(&jpegs, start_raw)
 
 	// Twins are set by index first, then the folded RAWs are dropped.
 	drop := make([]bool, len(names), context.temp_allocator)

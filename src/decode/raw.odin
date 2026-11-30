@@ -2,22 +2,26 @@ package decode
 
 import "core:os"
 
-// Embedded JPEG previews of TIFF-based RAW files (DNG, ARW, CR2, NEF, PEF,
-// SRW). These keep the sensor data in one IFD and JPEG renderings of the
-// photo in others: IFD0, its SubIFDs and the IFDs chained after it. A preview
-// is a JPEGInterchangeFormat block, or an IFD whose single strip is a JPEG
-// and whose pixels aren't sensor data (CFA or Linear Raw). The largest
-// baseline or progressive one wins. Lossless JPEG is skipped: that is how DNG
-// and CR2 store sensor data.
+// Embedded JPEG previews of TIFF-based RAW files (DNG, ARW, CR2, NEF, NRW).
+// These keep the sensor data in one IFD and JPEG renderings of the photo in
+// others: IFD0, its SubIFDs and the IFDs chained after it. A preview is a
+// JPEGInterchangeFormat block, or an IFD whose single strip is a JPEG and
+// whose pixels aren't sensor data (CFA or Linear Raw). The largest baseline
+// or progressive one that ends where its length says wins. Lossless JPEG is
+// skipped: that is how DNG and CR2 store sensor data.
+//
+// Pentax (PEF) and Samsung (SRW) keep their large previews in the MakerNote
+// instead, which this doesn't read.
 
 Raw_Preview :: struct {
 	offset, size: i64, // of the JPEG in the file
 	w, h:         int, // as stored
-	orientation:  int, // the RAW's, from IFD0; 1-8
+	orientation:  int, // 1-8: the RAW's, from IFD0, else the preview's own
 }
 
 @(private = "file") MAX_IFDS :: 32 // a loop in the IFD links ends here
 @(private = "file") MAX_CANDIDATES :: 16
+@(private = "file") EOI_TAIL :: 1024 // bytes at the end of a preview searched for its end marker
 
 @(private = "file") TAG_COMPRESSION :: 0x0103
 @(private = "file") TAG_PHOTOMETRIC :: 0x0106
@@ -68,7 +72,7 @@ raw_preview :: proc(f: ^os.File, buf: []u8) -> (p: Raw_Preview, ok: bool, io_err
 	queue: [MAX_IFDS]i64
 	queue[0] = i64(u32_at(head[:], 4, le))
 	nq := 1
-	orientation := 1
+	orientation := 0 // none in IFD0
 	for qi := 0; qi < nq; qi += 1 {
 		at := queue[qi]
 		count_buf: [2]u8
@@ -154,12 +158,33 @@ raw_preview :: proc(f: ^os.File, buf: []u8) -> (p: Raw_Preview, ok: bool, io_err
 			return
 		}
 		if !hok || sof > 0xC2 do continue // lossless, hierarchical or arithmetic-coded
-		if area := hdr.w * hdr.h; area > best_area {
-			best_area = area
-			p = {c.offset, c.size, hdr.w, hdr.h, orientation}
+		area := hdr.w * hdr.h
+		if area <= best_area do continue
+		// A length that's too short would cut the image data off.
+		ends, eerr := has_end_marker(f, c.offset, c.size, buf)
+		if eerr {
+			io_error = true
+			return
 		}
+		if !ends do continue
+		best_area = area
+		p = {c.offset, c.size, hdr.w, hdr.h, orientation if orientation != 0 else hdr.orientation}
 	}
 	return p, best_area > 0, false
+}
+
+// Whether the JPEG at offset ..< offset + size ends there: its EOI marker
+// (FF D9) is in the last EOI_TAIL bytes. Image data can't contain FF D9, so
+// a JPEG cut short doesn't have one; some files pad past it.
+@(private = "file")
+has_end_marker :: proc(f: ^os.File, offset, size: i64, buf: []u8) -> (ends: bool, io_error: bool) {
+	n := min(size, EOI_TAIL, i64(len(buf)))
+	tail := buf[:n]
+	if !read_exact(f, tail, offset + size - n, &io_error) do return
+	for i in 0 ..< len(tail) - 1 {
+		if tail[i] == 0xFF && tail[i + 1] == 0xD9 do return true, false
+	}
+	return
 }
 
 // A single SHORT, LONG or IFD value, which sits in the entry itself.

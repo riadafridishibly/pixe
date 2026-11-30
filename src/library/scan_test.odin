@@ -78,4 +78,36 @@ pairs_with_start_file :: proc(t: ^testing.T) {
 	out, twin = pair("a.dng", "a.jpg", "b.jpg")
 	testing.expect(t, slice.equal(out, []string{"b.jpg"}))
 	testing.expect_value(t, twin, "a.jpg")
+	// A second RAW of the same name stays an image of its own, in either order.
+	out, twin = pair("a.cr2", "a.jpg", "a.dng")
+	testing.expect(t, slice.equal(out, []string{"a.dng"}))
+	testing.expect_value(t, twin, "a.jpg")
+	out, twin = pair("a.cr2", "a.dng", "a.jpg")
+	testing.expect(t, slice.equal(out, []string{"a.dng"}))
+	testing.expect_value(t, twin, "a.jpg")
+}
+
+// Image arguments in the same folder pair up as a scanned folder does.
+@(test)
+pairs_file_arguments :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base, _ := os.temp_directory(context.temp_allocator)
+	root := fmt.tprintf("%s/pixe-pair-args-test", base)
+	_ = os.remove_all(root)
+	defer os.remove_all(root)
+	testing.expect(t, os.make_directory_all(root) == nil)
+	args := make([dynamic]string, context.temp_allocator)
+	for f in ([]string{"a.jpg", "a.dng", "b.jpg"}) {
+		path := fmt.tprintf("%s/%s", root, f)
+		testing.expect(t, os.write_entire_file(path, []u8{}) == nil)
+		append(&args, path)
+	}
+	s: Scanner
+	scan_start(&s, args[:], true)
+	scan_wait(&s)
+	got := make([dynamic]string, context.temp_allocator)
+	for e in s.list.entries do append(&got, fmt.tprintf("%s+%s", e.name, e.twin) if e.twin != "" else fmt.tprint(e.name))
+	scan_destroy(&s)
+	slice.sort(got[:])
+	testing.expect(t, slice.equal(got[:], []string{"a.jpg+a.dng", "b.jpg"}))
 }

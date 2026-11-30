@@ -14,8 +14,8 @@ is_jpeg :: proc(name: string) -> bool {
 	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg")
 }
 
-// TIFF-based RAW formats, shown through their embedded JPEG previews.
-RAW_EXTENSIONS :: [?]string{".dng", ".arw", ".cr2", ".nef", ".nrw", ".pef", ".srw"}
+// TIFF-based RAW formats whose embedded JPEG previews decode/raw.odin finds.
+RAW_EXTENSIONS :: [?]string{".dng", ".arw", ".cr2", ".nef", ".nrw"}
 
 is_raw :: proc(name: string) -> bool {
 	ext := filepath.ext(name)
