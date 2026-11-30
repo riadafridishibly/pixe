@@ -20,6 +20,7 @@ Decode_Result :: struct {
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
 	decode_ms:     f64,
+	skipped:       bool, // dropped before decoding: out of range or shutting down
 }
 
 result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
@@ -34,6 +35,13 @@ Loader :: struct {
 	done:      [dynamic]Decode_Result,
 	wake_type: u32, // SDL user event pushed when a result is ready; 0 = don't wake
 	device:    ^SDL.GPUDevice,
+
+	// Jobs further than `radius` (circularly, over `count` images) from
+	// `center` are skipped when a worker picks them up. radius 0 disables it.
+	center:    int, // atomic
+	count:     int,
+	radius:    int,
+	quitting:  bool, // atomic
 }
 
 @(private = "file")
@@ -51,7 +59,14 @@ loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.G
 	thread.pool_start(&l.pool)
 }
 
+// Lets queued jobs that are no longer near `center` be skipped.
+loader_set_center :: proc(l: ^Loader, center, count, radius: int) {
+	l.count, l.radius = count, radius
+	sync.atomic_store(&l.center, center)
+}
+
 loader_destroy :: proc(l: ^Loader) {
+	sync.atomic_store(&l.quitting, true)
 	thread.pool_finish(&l.pool)
 	thread.pool_destroy(&l.pool)
 	for &r in l.done do result_destroy(l, &r)
@@ -77,9 +92,14 @@ run_job :: proc(task: thread.Task) {
 	defer free(job, task.allocator)
 	l := job.loader
 
-	t0 := time.tick_now()
-	res := decode_job(l, job)
-	res.decode_ms = time.duration_milliseconds(time.tick_since(t0))
+	res: Decode_Result
+	if is_stale(l, job.index) {
+		res = {index = job.index, skipped = true}
+	} else {
+		t0 := time.tick_now()
+		res = decode_job(l, job)
+		res.decode_ms = time.duration_milliseconds(time.tick_since(t0))
+	}
 
 	{
 		sync.guard(&l.mutex)
@@ -90,6 +110,14 @@ run_job :: proc(task: thread.Task) {
 		ev.type = SDL.EventType(l.wake_type)
 		_ = SDL.PushEvent(&ev)
 	}
+}
+
+@(private = "file")
+is_stale :: proc(l: ^Loader, index: int) -> bool {
+	if sync.atomic_load(&l.quitting) do return true
+	if l.radius <= 0 || l.count == 0 do return false
+	d := ((index - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
+	return min(d, l.count - d) > l.radius
 }
 
 @(private = "file")

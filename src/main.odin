@@ -35,18 +35,19 @@ main :: proc() {
 		case arg == "--stats":
 			opts.stats = true
 		case strings.has_prefix(arg, "--size="):
-			opts.size, _ = strconv.parse_int(arg[len("--size="):])
+			ok: bool
+			if opts.size, ok = strconv.parse_int(arg[len("--size="):]); !ok || opts.size < 0 do bad_option(arg)
 		case strings.has_prefix(arg, "--threads="):
-			opts.threads, _ = strconv.parse_int(arg[len("--threads="):])
+			ok: bool
+			if opts.threads, ok = strconv.parse_int(arg[len("--threads="):]); !ok || opts.threads < 0 do bad_option(arg)
 		case strings.has_prefix(arg, "--strip-gap="):
-			opts.strip_gap, _ = strconv.parse_f32(arg[len("--strip-gap="):])
+			ok: bool
+			if opts.strip_gap, ok = strconv.parse_f32(arg[len("--strip-gap="):]); !ok || opts.strip_gap < 0 do bad_option(arg)
 		case arg == "-h" || arg == "--help":
 			fmt.print(USAGE)
 			return
 		case strings.has_prefix(arg, "--"):
-			fmt.eprintfln("unknown option %s\n", arg)
-			fmt.eprint(USAGE)
-			os.exit(2)
+			bad_option(arg)
 		case:
 			append(&opts.inputs, arg)
 		}
@@ -67,4 +68,10 @@ main :: proc() {
 	} else if !run_viewer(paths[:], start, opts) {
 		os.exit(1)
 	}
+}
+
+bad_option :: proc(arg: string) -> ! {
+	fmt.eprintfln("bad option %s\n", arg)
+	fmt.eprint(USAGE)
+	os.exit(2)
 }

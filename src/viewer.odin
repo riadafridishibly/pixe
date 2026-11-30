@@ -108,6 +108,7 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 	last := time.tick_now()
 	running := true
 	for running {
+		free_all(context.temp_allocator)
 		ev: SDL.Event
 		if !is_animating(&v) && !v.dirty && len(v.results) == 0 {
 			if SDL.WaitEvent(&ev) do running = handle_event(&v, ev, shim)
@@ -149,6 +150,9 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		v.dirty = true
 	case .WINDOW_EXPOSED:
 		v.dirty = true
+	case .WINDOW_FOCUS_LOST:
+		// The gesture's end event may never arrive once focus moves away.
+		if v.state == .Tracking do cancel_swipe(v)
 	case .KEY_DOWN:
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
@@ -210,6 +214,7 @@ go :: proc(v: ^Viewer, dir: int) {
 
 @(private = "file")
 refresh_neighbors :: proc(v: ^Viewer) {
+	loader_set_center(&v.loader, v.cur, len(v.paths), KEEP_RADIUS)
 	for d in PREFETCH_ORDER {
 		i := wrap(v, v.cur + d)
 		if i in v.slots || i in v.requested do continue
@@ -228,12 +233,15 @@ refresh_neighbors :: proc(v: ^Viewer) {
 process_results :: proc(v: ^Viewer) {
 	loader_drain(&v.loader, &v.results)
 	uploaded := 0
+	skipped := false
+	defer if skipped do refresh_neighbors(v) // re-request any we came back to
 	for uploaded < UPLOADS_PER_FRAME && len(v.results) > 0 {
 		r := pop_front(&v.results)
 		delete_key(&v.requested, r.index)
 		defer result_destroy(&v.loader, &r)
 
-		if abs(rel(v, r.index)) > KEEP_RADIUS do continue
+		if r.skipped do skipped = true
+		if r.skipped || abs(rel(v, r.index)) > KEEP_RADIUS do continue
 		if r.err != .None {
 			log.warnf("%v: %s", r.err, v.paths[r.index])
 			v.slots[r.index] = {aspect = 1}
@@ -241,7 +249,10 @@ process_results :: proc(v: ^Viewer) {
 		}
 		t0 := time.tick_now()
 		tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
-		if !ok do continue
+		if !ok {
+			v.slots[r.index] = {aspect = f32(r.src_w) / f32(r.src_h)} // don't retry
+			continue
+		}
 		v.slots[r.index] = {tex = tex, aspect = f32(r.src_w) / f32(r.src_h)}
 		uploaded += 1
 		v.dirty = true
@@ -384,14 +395,16 @@ stop_strip :: proc(v: ^Viewer) {
 @(private = "file")
 navigate :: proc(v: ^Viewer, dir: int) {
 	if len(v.paths) < 2 || v.state == .Tracking do return
+	if v.state == .Momentum do v.velocity = 0
+	// Offset is capped at one slot so key repeat can't outrun the drawn slots.
 	if dir > 0 {
 		d := slot_distance(v, aspect_of(v, v.cur), aspect_of(v, wrap(v, v.cur + 1)))
 		go(v, 1)
-		v.offset += d
+		v.offset = min(v.offset + d, d)
 	} else {
 		d := slot_distance(v, aspect_of(v, wrap(v, v.cur - 1)), aspect_of(v, v.cur))
 		go(v, -1)
-		v.offset -= d
+		v.offset = max(v.offset - d, -d)
 	}
 	v.state = .Settling
 	v.strip_visible = true
@@ -435,12 +448,21 @@ render :: proc(v: ^Viewer) {
 		centers[N + r] = centers[N + r - 1] + widths[N + r - 1] / 2 + gap + widths[N + r] / 2
 		centers[N - r] = centers[N - r + 1] - widths[N - r + 1] / 2 - gap - widths[N - r] / 2
 	}
-	for r in -N ..= N {
+	// With few images the same index lands on both sides. Draw each index
+	// once, at its visible slot nearest the center, preferring the side the
+	// strip is moving to reveal.
+	drawn: [2 * N + 1]int
+	ndrawn := 0
+	side := -1 if v.offset > 0 else 1
+	order: [2 * N + 1]int
+	for k in 1 ..= N do order[2 * k - 1], order[2 * k] = side * k, -side * k
+	outer: for r in order {
 		c, w := centers[r + N], widths[r + N]
 		if c + w / 2 < -1 || c - w / 2 > 1 do continue
 		i := wrap(v, v.cur + r)
-		// With few images the same index shows up on both sides; draw it once.
-		if r != 0 && rel(v, i) != r do continue
+		for d in drawn[:ndrawn] do if d == i do continue outer
+		drawn[ndrawn] = i
+		ndrawn += 1
 		draw_image(v, i, c)
 	}
 }

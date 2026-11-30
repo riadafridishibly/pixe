@@ -45,9 +45,15 @@ friction :: proc(v: f32, dt: f32, per_frame: f32 = 0.98) -> f32 {
 	return v * math.pow(per_frame, dt * 60)
 }
 
-// One semi-implicit Euler step of a damped spring pulling x toward 0.
+// Advances a damped spring pulling x toward 0 by `dt`, using semi-implicit
+// Euler sub-steps of at most 1/120 s. A single step goes unstable once
+// omega * dt gets near 0.8 (a 33 ms frame at omega 25).
 spring_step :: proc(x, v: ^f32, dt: f32, omega: f32 = 25, zeta: f32 = 1) {
-	accel := -omega * omega * x^ - 2 * zeta * omega * v^
-	v^ += accel * dt
-	x^ += v^ * dt
+	steps := max(1, int(math.ceil(dt * 120)))
+	h := dt / f32(steps)
+	for _ in 0 ..< steps {
+		accel := -omega * omega * x^ - 2 * zeta * omega * v^
+		v^ += accel * h
+		x^ += v^ * h
+	}
 }

@@ -1,8 +1,8 @@
 #+build !darwin
 package platform
 
-// No phase source outside macOS yet. The caller uses SDL wheel events and
-// ends the gesture after a short quiet period instead.
+// No phase source outside macOS yet, so there is no trackpad swipe there:
+// SDL wheel events only step between images.
 scroll_install :: proc() -> bool {
 	return false
 }
