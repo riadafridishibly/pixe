@@ -100,6 +100,20 @@ overlapping_arguments :: proc(t: ^testing.T) {
 		testing.expect(t, os.symlink(lib, link) == nil)
 		testing.expect(t, slice.equal(names_found({lib, link}), AB))
 		testing.expect(t, slice.equal(names_found({link, b}), AB))
+		// An image argument that links to an image the walk lists.
+		best := fmt.tprintf("%s/best.jpg", root)
+		testing.expect(t, os.symlink(b, best) == nil)
+		testing.expect(t, slice.equal(names_found({lib, best}), AB))
+		testing.expect(t, slice.equal(names_found({b, best}), []string{"b.jpg"}))
+
+		// A folder the walk can pass through but not list: its image
+		// argument stays. (As root, the walk lists it anyway.)
+		private := fmt.tprintf("%s/private", lib)
+		testing.expect(t, os.make_directory(private) == nil)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/x.jpg", private), []u8{}) == nil)
+		testing.expect(t, os.chmod(private, os.perm_number(0o311)) == nil)
+		defer os.chmod(private, os.perm_number(0o755))
+		testing.expect(t, slice.equal(names_found({lib, fmt.tprintf("%s/x.jpg", private)}), []string{"a.jpg", "b.jpg", "x.jpg"}))
 	}
 }
 

@@ -118,18 +118,44 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 		// fold together, as they do in a scanned folder.
 		file_dirs := make(map[string]u32, allocator = context.temp_allocator)
 		files := make(map[u32][dynamic]Found, allocator = context.temp_allocator)
+		// Per folder, as many arguments may share one.
+		real_dirs := make(map[string]string, allocator = context.temp_allocator) // as given -> real
+		walked := make(map[string]bool, allocator = context.temp_allocator) // real -> reached
 		seen := make(map[string]bool, allocator = context.temp_allocator) // real paths of image arguments
 		for arg in args {
 			if !os.is_directory(arg) && is_supported(arg) {
 				dir, name := filepath.split(arg)
 				dir = clean_dir(dir)
-				real_dir := real_path(dir)
+				real_dir, known := real_dirs[dir]
+				if !known {
+					real_dir = real_path(dir)
+					real_dirs[dir] = real_dir
+				}
 				if real_dir != "" {
+					real := join(real_dir, name, context.temp_allocator)
+					// Whether a walk lists the argument as the file it is:
+					// the Windows walk leaves out links.
+					listed := true
+					if fi, err := os.lstat(arg, context.temp_allocator); err == nil && fi.type == .Symlink {
+						when ODIN_OS == .Windows {
+							listed = false
+						} else {
+							if r := real_path(arg); r != "" do real = r
+						}
+					}
+					file_dir, file_name := filepath.split(real)
+					file_dir = clean_dir(file_dir)
 					// The walk leaves out hidden files.
-					if name[0] != '.' && reached(folders[:], real_dir, recursive) do continue
-					key := join(real_dir, name, context.temp_allocator)
-					if key in seen do continue
-					seen[key] = true
+					if listed && file_name[0] != '.' {
+						w, ok := walked[file_dir]
+						if !ok {
+							w = reached(folders[:], file_dir, recursive)
+							walked[file_dir] = w
+						}
+						if w do continue
+					}
+					if real in seen do continue
+					seen[real] = true
 				}
 				group := real_dir if real_dir != "" else dir
 				id, found := file_dirs[group]
@@ -264,20 +290,30 @@ has_cache_tag :: proc(dir: string) -> bool {
 	return string(buf[:n]) == CACHE_TAG_SIGNATURE
 }
 
-// Absolute, with links resolved where the platform does (not on Windows),
-// in the temp allocator; "" if the path can't be resolved.
+// Absolute, with links resolved where the platform does (not on Windows,
+// where it is lowercased instead to compare paths), in the temp allocator;
+// "" if the path can't be resolved.
 @(private = "file")
 real_path :: proc(path: string) -> string {
 	p, err := os.get_absolute_path(path, context.temp_allocator)
-	return clean_dir(p) if err == nil else ""
+	if err != nil do return ""
+	when ODIN_OS == .Windows do p = strings.to_lower(p, context.temp_allocator)
+	return clean_dir(p)
 }
 
 // Whether walking the folder argument `root` lists the folder `dir`, both
 // real paths: it is `root`, or, in a recursive walk, a folder under it that
-// the walk doesn't leave out as hidden or as a cache.
+// the walk doesn't leave out as hidden or as a cache. The walk must be able
+// to open every folder on the way, which resolving the path doesn't need.
 @(private = "file")
 walk_reaches :: proc(root, dir: string, recursive: bool) -> bool {
-	if root == "" || dir == "" do return false
+	can_list :: proc(dir: string) -> bool {
+		f, err := os.open(dir)
+		if err != nil do return false
+		os.close(f)
+		return true
+	}
+	if root == "" || dir == "" || !can_list(root) do return false
 	if dir == root do return true
 	if !recursive || !strings.has_prefix(dir, root) do return false
 	rest := dir[len(root):]
@@ -290,7 +326,7 @@ walk_reaches :: proc(root, dir: string, recursive: bool) -> bool {
 		if part == "" do continue
 		if part[0] == '.' do return false
 		at = join(at, part, context.temp_allocator)
-		if has_cache_tag(at) do return false
+		if !can_list(at) || has_cache_tag(at) do return false
 	}
 	return true
 }
