@@ -665,7 +665,9 @@ layout_failure :: proc(v: ^Viewer, d: Draw) {
 
 	cx := (d.x + 1) / 2 * v.pix_w
 	slot_w := ndc_width(v, s.aspect) / 2 * v.pix_w
-	w := min(slot_w, pt(560, scale))
+	// At least wide enough to read, even for a sliver of a panorama; the
+	// card may then reach into the gaps beside its slot.
+	w := clamp(slot_w, pt(320, scale), pt(560, scale))
 	pad := pt(24, scale)
 	inner := w - 2 * pad
 	name := filepath.base(path_of(v, id_at(v, d.pos), context.temp_allocator))
@@ -676,8 +678,9 @@ layout_failure :: proc(v: ^Viewer, d: Draw) {
 		color: ui.Color,
 	}
 	n := 0
-	lines[n] = {"Can't show this image", pt(20, scale), ui.FG}; n += 1
-	lines[n] = {decode.error_message(s.err), pt(16, scale), ui.DIM}; n += 1
+	title, reason := pt(20, scale), pt(16, scale)
+	lines[n] = {ui.fit_right(&v.text, "Can't show this image", title, inner), title, ui.FG}; n += 1
+	lines[n] = {ui.fit_right(&v.text, decode.error_message(s.err), reason, inner), reason, ui.DIM}; n += 1
 	if s.detail != "" {
 		sz := pt(14, scale)
 		lines[n] = {ui.fit_right(&v.text, s.detail, sz, inner), sz, ui.DIM}; n += 1
