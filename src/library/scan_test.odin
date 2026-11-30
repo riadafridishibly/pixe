@@ -48,3 +48,34 @@ walk_skips_cache_folders :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(tag, transmute([]u8)string("not a tag\n")) == nil)
 	testing.expect(t, slice.equal(names_found({root}), []string{"a.jpg", "b.jpg", "c.jpg", "d.jpg"}))
 }
+
+@(private = "file")
+pair :: proc(start: string, files: ..string) -> (out: []string, start_twin: string) {
+	names := make([dynamic]Found, context.temp_allocator)
+	for f in files do append(&names, Found{name = f})
+	start_twin = pair_twins(&names, start)
+	list := make([dynamic]string, context.temp_allocator)
+	for n in names do append(&list, fmt.tprintf("%s+%s", n.name, n.twin) if n.twin != "" else n.name)
+	slice.sort(list[:])
+	return list[:], start_twin
+}
+
+// RAW+JPEG pairs fold into the JPEG, whatever the case of the names.
+@(test)
+pairs_raw_with_jpeg :: proc(t: ^testing.T) {
+	out, _ := pair("", "DSC1.ARW", "DSC1.JPG", "DSC2.ARW", "img.jpeg", "IMG.dng", "solo.jpg", "x.dng", "x.nef", "x.jpg")
+	// x.jpg takes one RAW; the second stays on its own.
+	testing.expect(t, slice.equal(out, []string{"DSC1.JPG+DSC1.ARW", "DSC2.ARW", "img.jpeg+IMG.dng", "solo.jpg", "x.jpg+x.dng", "x.nef"}))
+}
+
+// A file opened on its own is already in the list: its twin leaves the
+// folder's names and comes back to be set on it.
+@(test)
+pairs_with_start_file :: proc(t: ^testing.T) {
+	out, twin := pair("a.jpg", "a.dng", "b.jpg")
+	testing.expect(t, slice.equal(out, []string{"b.jpg"}))
+	testing.expect_value(t, twin, "a.dng")
+	out, twin = pair("a.dng", "a.jpg", "b.jpg")
+	testing.expect(t, slice.equal(out, []string{"b.jpg"}))
+	testing.expect_value(t, twin, "a.jpg")
+}

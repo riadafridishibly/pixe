@@ -186,7 +186,7 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 		return
 	}
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
+	j, res.err, res.detail = decode.image_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
@@ -266,7 +266,7 @@ decode_cached :: proc(l: ^Loader, job: ^Job, path: string, m: cache.Meta, res: ^
 decode_for_cache :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
 	c := l.cache
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.jpeg_open(job.path, c.opts.thumb_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, by_short = true)
+	j, res.err, res.detail = decode.image_open(job.path, c.opts.thumb_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, by_short = true)
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.src_w, res.src_h = j.src_w, j.src_h

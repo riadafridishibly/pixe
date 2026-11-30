@@ -14,7 +14,7 @@ A fast image viewer with a justified thumbnail grid and a momentum swipe strip, 
 >
 > This is v2, a rewrite. The original Swift and Metal app was never released and is kept on the [`main`](https://github.com/riadafridishibly/pixe/tree/main) branch for reference.
 
-Only JPEG is supported so far.
+JPEG is supported, and RAW files through their embedded previews: DNG, ARW, CR2, NEF, NRW, PEF and SRW. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge. Developing the RAW data itself is planned in [#46](https://github.com/riadafridishibly/pixe/issues/46).
 
 ## Install (macOS)
 
@@ -143,6 +143,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | Windows, input | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
+| RAW | Our own TIFF walker finds the largest embedded JPEG preview, which libjpeg-turbo decodes |
 | Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
 | Text | fontstash, with the [Allo](https://github.com/joshpuckett/allo) font and [Lucide](https://lucide.dev) icons |

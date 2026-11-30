@@ -50,10 +50,11 @@ Dir_Job :: struct {
 	found:      bool, // reached by the walk, not given as an argument
 }
 
-// An image found in a folder; the name is in the temp allocator.
+// An image found in a folder; the names are in the temp allocator.
 @(private)
 Found :: struct {
 	name: string,
+	twin: string, // see Entry
 	stat: Stat,
 }
 
@@ -161,6 +162,46 @@ stat_file :: proc(path: string) -> Stat {
 	return {fi.size, time.to_unix_nanoseconds(fi.modification_time)}
 }
 
+// Folds each RAW file into the JPEG of the same name (ignoring case and
+// extension), which keeps it as its twin, so a photo shot as RAW+JPEG shows
+// once. `start` names a file of this folder that is already in the list and
+// so isn't in `names` (opened on its own); its twin is taken out of `names`
+// and returned. A second RAW for the same JPEG stays an image of its own.
+@(private)
+pair_twins :: proc(names: ^[dynamic]Found, start: string) -> (start_twin: string) {
+	stem :: proc(name: string) -> string {
+		return strings.to_lower(strings.trim_suffix(name, filepath.ext(name)), context.temp_allocator)
+	}
+	START :: -1
+	jpegs := make(map[string]int, context.temp_allocator) // stem -> index in names, or START
+	for n, i in names^ do if is_jpeg(n.name) do jpegs[stem(n.name)] = i
+	if start != "" && is_jpeg(start) do jpegs[stem(start)] = START
+	start_raw := stem(start) if start != "" && is_raw(start) else ""
+
+	// Twins are set by index first, then the folded RAWs are dropped.
+	drop := make([]bool, len(names), context.temp_allocator)
+	for n, i in names^ {
+		s := stem(n.name)
+		if start_twin == "" && start_raw != "" && s == start_raw && is_jpeg(n.name) {
+			start_twin, drop[i] = n.name, true
+		} else if j, ok := jpegs[s]; ok && is_raw(n.name) {
+			if j == START && start_twin == "" {
+				start_twin, drop[i] = n.name, true
+			} else if j >= 0 && names[j].twin == "" {
+				names[j].twin, drop[i] = n.name, true
+			}
+		}
+	}
+	keep := 0
+	for n, i in names^ {
+		if drop[i] do continue
+		names[keep] = n
+		keep += 1
+	}
+	resize(names, keep)
+	return
+}
+
 // Cache folders (pixe's own thumbnails among them) carry this file, from
 // https://bford.info/cachedir/. The walk leaves out a folder that has one,
 // with everything under it, unless the folder was given as an argument.
@@ -245,6 +286,7 @@ work :: proc(s: ^Scanner) {
 		clear(&names)
 		clear(&subdirs)
 		files, ok := read_dir(s, job, &names, &subdirs)
+		start_twin := pair_twins(&names, s.skip_name if job.skip_start else "")
 
 		sync.mutex_lock(&s.mutex)
 		s.dirs_read += 1
@@ -253,10 +295,13 @@ work :: proc(s: ^Scanner) {
 		for sd in subdirs do append(&s.queue, Dir_Job{sd, true, -1, false, true})
 		if len(names) > 0 {
 			dir := u32(job.dir_id) if job.dir_id >= 0 else list_add_dir(&s.list, job.path)
-			for n in names do list_add(&s.list, dir, n.name, n.stat)
+			for n in names do list_add(&s.list, dir, n.name, n.stat, n.twin)
 			s.recent[s.nrecent % RECENT] = {dir, len(names)}
 			s.nrecent += 1
 		}
+		// The main thread may show the start file while the scan runs, but
+		// reads its twin only once the scan is over.
+		if start_twin != "" do list_set_twin(&s.list, s.start_id, start_twin)
 		s.active -= 1
 		sync.cond_broadcast(&s.cond)
 		sync.mutex_unlock(&s.mutex)
