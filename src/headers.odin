@@ -110,8 +110,10 @@ header_worker :: proc(h: ^Headers) {
 				skipped += 1
 				continue
 			}
-			hdr, ok := decode.jpeg_header(library.path(h.list, id, context.temp_allocator), buf)
-			if h.cache != nil {
+			hdr, ok, io_error := decode.jpeg_header(library.path(h.list, id, context.temp_allocator), buf)
+			// A failed read may work next time, so only a file that was read
+			// and isn't a JPEG is recorded as unreadable.
+			if h.cache != nil && !io_error {
 				m := cache.Meta{i32(hdr.w), i32(hdr.h), u8(hdr.orientation)} if ok else {}
 				cache.put_meta(h.cache, id, m)
 			}

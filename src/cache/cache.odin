@@ -10,11 +10,12 @@
 // At launch, load() reads the rows of every folder in the list, so the grid
 // has the shapes of known images before its first layout. Writes go to one
 // writer thread, which batches them into transactions. Folders are the unit
-// of eviction: each records the last launch that showed it, and once
-// thumbnails take more than `limit` bytes, the folders unused the longest
-// are dropped, rows and files, down to 90% of it. Folders shown in this
-// launch are never dropped, so one library larger than the limit can go
-// over it.
+// of eviction: each records when it was last shown, and once thumbnails take
+// more than `limit` bytes, the folders unused the longest are dropped, rows
+// and files, down to 90% of it. Only folders unused for PRUNE_GRACE go, and
+// a running pixe marks its own as used every hour, so another window sharing
+// the cache never drops them. One library larger than the limit can go over
+// it.
 //
 // The cache folder holds a CACHEDIR.TAG, so a scan that walks into it (say,
 // of the home folder) leaves it out, and backup tools can skip it. Opened on
@@ -34,6 +35,8 @@ import "core:time"
 import "../library"
 
 SCHEMA_VERSION :: 1
+PRUNE_GRACE :: 24 * 60 * 60 // seconds a folder must be unused before it can be dropped
+TOUCH_INTERVAL :: 60 * 60 // seconds between marking this launch's folders as used
 
 Options :: struct {
 	dir:      string, // the cache folder
@@ -67,7 +70,10 @@ Cache :: struct {
 	cond:     sync.Cond,
 	queue:    [dynamic]Op,
 	quitting: bool, // under mutex
-	bytes:    i64, // thumbnail bytes on disk; writer thread only
+	// Writer thread only.
+	bytes:      i64, // thumbnail bytes on disk, counted up since the last recount
+	next_prune: i64, // after a prune that couldn't get under the limit: wait for bytes to pass this
+	touched:    i64, // unix seconds when this launch's folders were last marked used
 }
 
 @(private)
@@ -149,20 +155,22 @@ setup :: proc(db: Db, dir: string) -> bool {
 	// WAL without a sync per commit: a crash can lose the last writes, which
 	// are only a cache, but never corrupts the file.
 	if !exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;") do return false
+	// Holds the write lock from the version check to the new tables, so two
+	// pixes starting together can't both rebuild them.
+	if !exec(db, "BEGIN IMMEDIATE") do return false
 	version: i64 = -1
 	if s := prepare(db, "PRAGMA user_version"); s != nil {
 		if sqlite3_step(s) == SQLITE_ROW do version = column_int(s, 0)
 		sqlite3_finalize(s)
 	}
-	if version == SCHEMA_VERSION do return true
+	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
 	// New, or made by another version: start over.
 	if version != 0 {
 		log.infof("cache: schema %d is not %d, clearing it", version, SCHEMA_VERSION)
 		_ = os.remove_all(sub(dir, "thumbs", context.temp_allocator))
 		_ = os.make_directory_all(sub(dir, "thumbs", context.temp_allocator))
 	}
-	return exec(db, fmt.ctprintf(`
-		BEGIN;
+	if exec(db, fmt.ctprintf(`
 		DROP TABLE IF EXISTS images;
 		DROP TABLE IF EXISTS dirs;
 		CREATE TABLE dirs (
@@ -182,8 +190,11 @@ setup :: proc(db: Db, dir: string) -> bool {
 			thumb_bytes INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (dir, name)
 		) WITHOUT ROWID;
-		PRAGMA user_version = %d;
-		COMMIT;`, SCHEMA_VERSION))
+		PRAGMA user_version = %d;`, SCHEMA_VERSION)) {
+		return exec(db, "COMMIT")
+	}
+	exec(db, "ROLLBACK")
+	return false
 }
 
 // Matches the rows for every folder in `list` against its entries and starts
@@ -256,6 +267,7 @@ load :: proc(c: ^Cache, list: ^library.List) {
 		fmt.eprintfln("cache load %.1f ms: %d of %d images known, %d thumbnails",
 			time.duration_milliseconds(time.tick_since(t0)), matched, n, thumbs)
 	}
+	c.touched = c.session
 	c.writer = thread.create_and_start_with_poly_data(c, write_loop)
 }
 
@@ -373,10 +385,7 @@ write_loop :: proc(c: ^Cache) {
 		sqlite3_finalize(put_thumb)
 		sqlite3_finalize(drop)
 	}
-	if s := prepare(c.db, "SELECT total(thumb_bytes) FROM images"); s != nil {
-		if sqlite3_step(s) == SQLITE_ROW do c.bytes = column_int(s, 0)
-		sqlite3_finalize(s)
-	}
+	count_bytes(c)
 	prune(c)
 
 	batch: [dynamic]Op
@@ -408,19 +417,50 @@ write_loop :: proc(c: ^Cache) {
 				exec(c.db, "ROLLBACK")
 			}
 			clear(&batch)
+			touch(c)
 			prune(c)
 		}
 		if quit do break
 	}
 }
 
+// Recounts the thumbnail bytes from the rows. Between recounts, c.bytes only
+// adds new thumbnails, so it can run ahead of the real total.
+@(private = "file")
+count_bytes :: proc(c: ^Cache) {
+	if s := prepare(c.db, "SELECT total(thumb_bytes) FROM images"); s != nil {
+		if sqlite3_step(s) == SQLITE_ROW do c.bytes = column_int(s, 0)
+		sqlite3_finalize(s)
+	}
+}
+
+// Marks this launch's folders as used, every TOUCH_INTERVAL, so another
+// pixe sharing the cache doesn't drop them while this one is still open.
+@(private = "file")
+touch :: proc(c: ^Cache) {
+	now := time.to_unix_seconds(time.now())
+	if now - c.touched < TOUCH_INTERVAL do return
+	c.touched = now
+	s := prepare(c.db, "UPDATE dirs SET used = ?1 WHERE id = ?2")
+	if s == nil do return
+	defer sqlite3_finalize(s)
+	exec(c.db, "BEGIN")
+	for id in c.dir_ids do if id != 0 do run(s, now, id)
+	exec(c.db, "COMMIT")
+}
+
 // Drops the folders unused the longest until thumbnails fit in 90% of the
-// limit, never one shown in this launch.
+// limit. Only folders unused for PRUNE_GRACE count, which leaves out this
+// launch's and those of any other pixe open on the same cache.
 @(private = "file")
 prune :: proc(c: ^Cache) {
+	if c.bytes <= max(c.opts.limit, c.next_prune) do return
+	count_bytes(c)
 	if c.bytes <= c.opts.limit do return
 	t0 := time.tick_now()
 	target := c.opts.limit / 10 * 9
+	// Rows left behind for a folder another pixe dropped while still writing to it.
+	exec(c.db, "DELETE FROM images WHERE dir NOT IN (SELECT id FROM dirs)")
 	Old :: struct {
 		id:    i64,
 		bytes: i64,
@@ -430,7 +470,7 @@ prune :: proc(c: ^Cache) {
 	if s := prepare(c.db, `
 		SELECT d.id, total(i.thumb_bytes) FROM dirs d LEFT JOIN images i ON i.dir = d.id
 		WHERE d.used < ?1 GROUP BY d.id ORDER BY d.used`); s != nil {
-		bind(s, c.session)
+		bind(s, time.to_unix_seconds(time.now()) - PRUNE_GRACE)
 		for left > target && sqlite3_step(s) == SQLITE_ROW {
 			o := Old{column_int(s, 0), column_int(s, 1)}
 			append(&old, o)
@@ -438,6 +478,9 @@ prune :: proc(c: ^Cache) {
 		}
 		sqlite3_finalize(s)
 	}
+	// Nothing more can go until it grows by another 5% of the limit; until
+	// then, don't run the query after every batch.
+	c.next_prune = left + c.opts.limit / 20 if left > target else 0
 	if len(old) == 0 do return
 	del_images := prepare(c.db, "DELETE FROM images WHERE dir = ?1")
 	del_dir := prepare(c.db, "DELETE FROM dirs WHERE id = ?1")

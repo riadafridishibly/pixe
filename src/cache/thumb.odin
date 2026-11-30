@@ -15,7 +15,7 @@ thumb_size :: proc(w, h, short_px: int) -> (tw, th: int) {
 // Shrinks sRGB RGBA8 `pixels` (w x h) to the stored size, filtering in linear
 // light, and compresses the result. `small` is the shrunk image (the input
 // itself when no shrinking was needed); both results are in `allocator`
-// except in that case.
+// except in that case. On failure nothing is left to free.
 make_thumb :: proc(c: ^Cache, pixels: []u8, w, h: int, allocator := context.allocator) -> (small: []u8, sw, sh: int, jpeg: []u8, ok: bool) {
 	sw, sh = thumb_size(w, h, c.opts.thumb_px)
 	small = pixels
@@ -27,5 +27,9 @@ make_thumb :: proc(c: ^Cache, pixels: []u8, w, h: int, allocator := context.allo
 		}
 	}
 	jpeg, ok = decode.jpeg_encode(small, sw, sh, c.opts.quality, allocator)
+	if !ok {
+		if raw_data(small) != raw_data(pixels) do delete(small, allocator)
+		return nil, 0, 0, nil, false
+	}
 	return
 }

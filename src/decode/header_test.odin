@@ -47,7 +47,9 @@ read_header :: proc(t: ^testing.T, name: string, data: []u8, buf_size: int) -> (
 	defer os.remove(path)
 	buf := make([]u8, buf_size)
 	defer delete(buf)
-	return jpeg_header(path, buf)
+	hdr, ok, io_error := jpeg_header(path, buf)
+	testing.expect(t, !io_error)
+	return hdr, ok
 }
 
 @(test)
@@ -103,4 +105,15 @@ header_rejects_bad_files :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 	_, ok = read_header(t, "empty", {}, 16 << 10)
 	testing.expect(t, !ok)
+}
+
+// A file that can't be read isn't the same as one that isn't a JPEG: the
+// cache records only the second.
+@(test)
+header_read_error :: proc(t: ^testing.T) {
+	buf := make([]u8, 1024)
+	defer delete(buf)
+	_, ok, io_error := jpeg_header("/nonexistent/pixe-header-test.jpg", buf)
+	testing.expect(t, !ok)
+	testing.expect(t, io_error)
 }

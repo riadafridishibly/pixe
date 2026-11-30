@@ -169,3 +169,61 @@ own_files_are_not_cached :: proc(t: ^testing.T) {
 	testing.expect(t, !thumb_store(c, 0, {10, 10, 1}, {1, 2, 3}))
 	testing.expect(t, thumb_store(c, 1, {10, 10, 1}, {1, 2, 3}))
 }
+
+@(private = "file")
+count :: proc(c: ^Cache, sql: cstring) -> i64 {
+	s := prepare(c.db, sql)
+	defer sqlite3_finalize(s)
+	return column_int(s, 0) if sqlite3_step(s) == SQLITE_ROW else -1
+}
+
+// Past the limit, folders unused for a day go, oldest first; ones used more
+// recently stay, as they may be open in another pixe. Rows left without a
+// folder are removed too.
+@(test)
+prune_drops_old_folders_only :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("prune")
+	defer os.remove_all(dir)
+	jpeg := make([]u8, 1000)
+	defer delete(jpeg)
+
+	l: library.List
+	make_list(&l, 3) // folders a and b
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	for id in 0 ..< 4 do testing.expect(t, thumb_store(c, id, {10, 10, 1}, jpeg))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	now := c.session
+	// a: two days unused; b: an hour ago, by another window. An orphan row
+	// for a folder that's gone.
+	exec(c.db, fmt.ctprintf("UPDATE dirs SET used = %d WHERE path = '/photos/a'", now - 2 * 86400))
+	exec(c.db, fmt.ctprintf("UPDATE dirs SET used = %d WHERE path = '/photos/b'", now - 3600))
+	exec(c.db, "INSERT INTO images VALUES (999, 'x.jpg', 1, 1, 1, 1, 1, 400, 1000)")
+	close(c)
+
+	other: library.List
+	library.list_init(&other)
+	defer library.list_destroy(&other)
+	library.list_add(&other, library.list_add_dir(&other, "/photos/c"), "c.jpg", {1, 1})
+	library.list_sort(&other)
+	opts := test_options(dir)
+	opts.limit = 1500 // the four thumbnails and the orphan take 5000
+	c = open(opts)
+	if !testing.expect(t, c != nil) do return
+	load(c, &other)
+	close(c) // waits for the writer, which prunes on start
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	defer close(c)
+	testing.expect_value(t, count(c, "SELECT count(*) FROM dirs WHERE path = '/photos/a'"), 0)
+	testing.expect_value(t, count(c, "SELECT count(*) FROM dirs WHERE path = '/photos/b'"), 1)
+	testing.expect_value(t, count(c, "SELECT count(*) FROM images WHERE dir = 999"), 0)
+	testing.expect_value(t, count(c, "SELECT total(thumb_bytes) FROM images"), 2000)
+	testing.expect_value(t, count(c, "SELECT count(*) FROM dirs"), 2) // b and c
+}
