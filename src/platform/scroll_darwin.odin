@@ -16,12 +16,23 @@ scroll_install :: proc() -> bool {
 			phase    = to_phase(ev->phase()),
 			momentum = to_phase(ev->momentumPhase()),
 			precise  = ev->hasPreciseScrollingDeltas(),
+			mods     = to_mods(ev->modifierFlags()),
+			inverted = ev->isDirectionInvertedFromDevice(),
 			time     = f64(ev->timestamp()),
 		})
 		return ev
 	})
 	monitor := AK.Event_addLocalMonitorForEventsMatchingMask({.ScrollWheel}, handler)
 	return monitor != nil
+}
+
+@(private = "file")
+to_mods :: proc "contextless" (f: AK.EventModifierFlags) -> (m: bit_set[Modifier; u8]) {
+	if .Shift in f do m += {.Shift}
+	if .Control in f do m += {.Ctrl}
+	if .Option in f do m += {.Alt}
+	if .Command in f do m += {.Cmd}
+	return
 }
 
 @(private = "file")

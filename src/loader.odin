@@ -19,6 +19,8 @@ Decode_Result :: struct {
 	detail:        string, // library message for err, owned
 	w, h:          int,
 	src_w, src_h:  int,
+	orientation:   int, // EXIF, 1-8
+	full:          bool, // a full-size request (max_px 0), not a display-size one
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
 	decode_ms:     f64,
@@ -85,8 +87,9 @@ loader_destroy :: proc(l: ^Loader) {
 }
 
 // Queues a decode of entry `id`, which sits at `pos` in the view order; a
-// negative pos is never skipped as out of range. The loader takes ownership
-// of `path` (context.allocator).
+// negative pos is never skipped as out of range. max_px 0 decodes at full
+// size (within the GPU's texture limit). The loader takes ownership of
+// `path` (context.allocator).
 loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int) {
 	job := new(Job)
 	job^ = {l, path, id, pos, max_px}
@@ -111,7 +114,7 @@ run_job :: proc(task: thread.Task) {
 
 	res: Decode_Result
 	if is_stale(l, job.pos) {
-		res = {id = job.id, skipped = true}
+		res = {id = job.id, skipped = true, full = job.max_px == 0}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -140,11 +143,13 @@ is_stale :: proc(l: ^Loader, pos: int) -> bool {
 @(private = "file")
 decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.id = job.id
+	res.full = job.max_px == 0
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px)
+	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
+	res.orientation = j.orientation
 
 	dst: []u8
 	if l.device != nil {

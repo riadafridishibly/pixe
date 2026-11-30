@@ -35,6 +35,7 @@ Error :: enum {
 	Empty,
 	Header,
 	Decode,
+	Too_Large,
 	Gpu_Memory, // set by callers that decode into GPU buffers
 }
 
@@ -50,6 +51,8 @@ error_message :: proc(e: Error) -> string {
 		return "Not a JPEG, or its header is damaged"
 	case .Decode:
 		return "The image data is damaged"
+	case .Too_Large:
+		return "The image is too large to show"
 	case .Gpu_Memory:
 		return "Not enough GPU memory for this image"
 	}
@@ -63,13 +66,16 @@ Jpeg :: struct {
 	data:         []u8,
 	w, h:         int, // output size after DCT scaling
 	src_w, src_h: int,
+	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
 }
 
 // Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side is still at
-// least `max_px`; `max_px` = 0 keeps full size. The output is not resampled
-// further; the GPU does the rest. On failure, `detail` holds the OS or
-// libjpeg message (allocated, may be empty).
-jpeg_open :: proc(path: string, max_px: int) -> (j: Jpeg, err: Error, detail: string) {
+// least `max_px`; `max_px` = 0 keeps full size. The output is then scaled
+// down further if needed so its longer side fits in `limit_px` (0 = no
+// limit), e.g. the GPU's largest texture. It is not resampled beyond that;
+// the GPU does the rest. On failure, `detail` holds the OS or libjpeg
+// message (allocated, may be empty).
+jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Error, detail: string) {
 	data, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil do return {}, .Read, strings.clone(os.error_string(rerr))
 	if len(data) == 0 {
@@ -104,8 +110,17 @@ jpeg_open :: proc(path: string, max_px: int) -> (j: Jpeg, err: Error, detail: st
 			}
 		}
 	}
+	scaled :: proc(n, d: int) -> int {return (n + d - 1) / d}
+	if limit_px > 0 {
+		for denom < 8 && scaled(max(j.src_w, j.src_h), denom) > limit_px do denom *= 2
+		if scaled(max(j.src_w, j.src_h), denom) > limit_px {
+			jpeg_close(&j)
+			return {}, .Too_Large, ""
+		}
+	}
+	j.orientation = jpeg_orientation(data)
 	tj3SetScalingFactor(h, {1, c.int(denom)})
-	j.w, j.h = (j.src_w + denom - 1) / denom, (j.src_h + denom - 1) / denom
+	j.w, j.h = scaled(j.src_w, denom), scaled(j.src_h, denom)
 	return j, .None, ""
 }
 

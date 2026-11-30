@@ -207,6 +207,6 @@ render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
 			(q.x1 - q.x0) / view_w,
 			(q.y1 - q.y0) / view_h,
 		}
-		gfx.draw_quad_uv(r, t.atlas, rc, q.uv / atlas_size, q.color)
+		gfx.draw_quad_uv(r, t.atlas, rc, gfx.uv_rect(q.uv / atlas_size), q.color)
 	}
 }

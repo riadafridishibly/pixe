@@ -25,8 +25,51 @@ Texture :: struct {
 // Center and half extents in NDC (y up).
 Rect :: [4]f32
 
-// Texture region: u0, v0, u1, v1.
-UV_FULL :: [4]f32{0, 0, 1, 1}
+// Largest texture side we create. Metal on Apple silicon and D3D12 both
+// allow 16384; SDL_GPU has no query for it.
+MAX_TEXTURE_PX :: 16384
+
+// Where a quad samples its texture: the corner at c (0..1 from the top left
+// of the quad) samples origin + c.x * axis_x + c.y * axis_y.
+UV_Basis :: struct {
+	origin, axis_x, axis_y: [2]f32,
+}
+
+UV_FULL :: UV_Basis{{0, 0}, {1, 0}, {0, 1}}
+
+// The texture region u0, v0, u1, v1, upright.
+uv_rect :: proc(r: [4]f32) -> UV_Basis {
+	return {r.xy, {r.z - r.x, 0}, {0, r.w - r.y}}
+}
+
+// The whole texture shown upright for EXIF `orientation` (1-8), then turned
+// `quarter_turns` times 90° clockwise.
+uv_oriented :: proc(orientation, quarter_turns: int) -> UV_Basis {
+	// Maps a point of the displayed image (0..1, y down) to the texture.
+	sample :: proc(c: [2]f32, orientation, turns: int) -> [2]f32 {
+		c := c
+		// Undo the user's turns: displayed point -> point before turning.
+		for _ in 0 ..< turns & 3 do c = {c.y, 1 - c.x}
+		// Undo the EXIF transform: upright point -> stored point.
+		switch orientation {
+		case 2: return {1 - c.x, c.y}
+		case 3: return {1 - c.x, 1 - c.y}
+		case 4: return {c.x, 1 - c.y}
+		case 5: return {c.y, c.x}
+		case 6: return {c.y, 1 - c.x}
+		case 7: return {1 - c.y, 1 - c.x}
+		case 8: return {1 - c.y, c.x}
+		}
+		return c
+	}
+	o := sample({0, 0}, orientation, quarter_turns)
+	return {o, sample({1, 0}, orientation, quarter_turns) - o, sample({0, 1}, orientation, quarter_turns) - o}
+}
+
+// Orientations 5-8 store the image on its side.
+swaps_axes :: proc(orientation: int) -> bool {
+	return orientation >= 5 && orientation <= 8
+}
 
 init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 	r.window = window
@@ -229,12 +272,12 @@ frame_begin :: proc(r: ^Renderer, clear: [4]f32) -> bool {
 	return true
 }
 
-draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1) {
-	draw_quad_uv(r, tex, rect, UV_FULL, {1, 1, 1, opacity})
+draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1, uv := UV_FULL) {
+	draw_quad_uv(r, tex, rect, uv, {1, 1, 1, opacity})
 }
 
-draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: [4]f32, tint: [4]f32) {
-	u := [2][4]f32{rect, uv}
+draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: UV_Basis, tint: [4]f32) {
+	u := [3][4]f32{rect, {uv.origin.x, uv.origin.y, uv.axis_x.x, uv.axis_x.y}, {uv.axis_y.x, uv.axis_y.y, 0, 0}}
 	tint := tint
 	SDL.PushGPUVertexUniformData(r.cmd, 0, &u, size_of(u))
 	SDL.PushGPUFragmentUniformData(r.cmd, 0, &tint, size_of(tint))

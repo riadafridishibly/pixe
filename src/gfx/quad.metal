@@ -3,10 +3,13 @@ using namespace metal;
 
 // One textured rectangle per draw, generated from the vertex id (4-vertex
 // triangle strip, no vertex buffer). `rect` is center x/y and half extents in
-// NDC; `uv` is the texture region as u0, v0, u1, v1.
+// NDC. The corner at c (0..1, from the top left) samples
+// uv0 + c.x * uv_x + c.y * uv_y, which covers sub-rects as well as rotations
+// and mirroring.
 struct QuadUniforms {
     float4 rect;
-    float4 uv;
+    float4 uv0_x; // uv0.xy, uv_x.xy
+    float4 uv_y;  // uv_y.xy, unused
 };
 
 struct VOut {
@@ -20,7 +23,7 @@ vertex VOut vs_main(uint vid [[vertex_id]], constant QuadUniforms &u [[buffer(0)
     o.pos = float4(u.rect.x + u.rect.z * (2.0 * c.x - 1.0),
                    u.rect.y + u.rect.w * (1.0 - 2.0 * c.y),
                    0.0, 1.0);
-    o.uv = mix(u.uv.xy, u.uv.zw, c);
+    o.uv = u.uv0_x.xy + c.x * u.uv0_x.zw + c.y * u.uv_y.xy;
     return o;
 }
 

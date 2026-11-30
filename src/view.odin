@@ -1,0 +1,296 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "anim"
+import "gfx"
+import "platform"
+import SDL "vendor:sdl3"
+
+// Zoom, pan and rotation of the current image. Zoom is relative to fitting
+// the window (1 = fit). Pan is the image center's offset from the window
+// center in pixels, y down. Navigating to another image resets all of it.
+
+ZOOM_MIN :: 0.1
+ZOOM_MAX :: 50 // of fit; raised for an image whose actual size is further in
+ZOOM_KEY_STEP :: 1.25
+ZOOM_PER_WHEEL_LINE :: 0.1 // log zoom per line of a notched wheel
+ZOOM_PER_POINT :: 0.01 // log zoom per point of trackpad scroll
+ZOOM_SNAP :: 0.05 // a pinch ending this close to fit lands on fit
+PAN_PER_WHEEL_LINE :: 0.15 // of the window height
+PAN_KEY_STEP :: 0.1 // of the window size
+FULL_RADIUS :: 1 // full-size textures kept on each side of the current image
+
+View :: struct {
+	zoom:      f32,
+	pan:       [2]f32,
+	turns:     int, // quarter turns clockwise, 0-3
+
+	// Keyboard zoom eases toward `target`, keeping `anchor` (pixels from the
+	// window center) fixed. `vel` is in log zoom per second.
+	animating: bool,
+	target:    f32,
+	vel:       f32,
+	anchor:    [2]f32,
+
+	dragging:  bool,
+	label:     int, // zoom percent last put in the window title
+}
+
+Full_State :: enum u8 {
+	None,
+	Requested,
+	Done,
+	Failed,
+}
+
+view_reset :: proc(v: ^Viewer) {
+	v.view = {zoom = 1}
+}
+
+// Anything but the plain fitted image: the swipe strip is off while this holds.
+view_transformed :: proc(v: ^Viewer) -> bool {
+	return v.view.zoom != 1 || v.view.turns != 0 || v.view.animating
+}
+
+// The current image's slot, when it has a texture to transform.
+@(private = "file")
+current_image :: proc(v: ^Viewer) -> (^Slot, bool) {
+	if v.n == 0 do return nil, false
+	s, ok := &v.slots[id_at(v, v.cur)]
+	if !ok || s.tex.handle == nil do return nil, false
+	return s, true
+}
+
+// Width over height as drawn, after EXIF orientation and the user's turns.
+shown_aspect :: proc(v: ^Viewer, s: Slot, pos: int) -> f32 {
+	return 1 / s.aspect if pos == v.cur && v.view.turns & 1 == 1 else s.aspect
+}
+
+// Size in pixels of an image with this aspect fitted to the window.
+fit_size :: proc(v: ^Viewer, aspect: f32) -> [2]f32 {
+	if aspect > v.pix_w / v.pix_h do return {v.pix_w, v.pix_w / aspect}
+	return {v.pix_h * aspect, v.pix_h}
+}
+
+@(private = "file")
+current_size :: proc(v: ^Viewer, s: Slot) -> [2]f32 {
+	return fit_size(v, shown_aspect(v, s, v.cur)) * v.view.zoom
+}
+
+// The zoom at which one image pixel covers one screen pixel.
+@(private = "file")
+actual_zoom :: proc(v: ^Viewer, s: Slot) -> f32 {
+	fit := fit_size(v, shown_aspect(v, s, v.cur))
+	return f32(max(s.src_w, s.src_h)) / max(fit.x, fit.y)
+}
+
+@(private = "file")
+zoom_max :: proc(v: ^Viewer, s: Slot) -> f32 {
+	return max(ZOOM_MAX, actual_zoom(v, s))
+}
+
+// An image larger than the window can't be dragged past its edges; a
+// smaller one stays centered on that axis.
+@(private = "file")
+clamp_pan :: proc(v: ^Viewer, s: Slot) {
+	size := current_size(v, s)
+	win := [2]f32{v.pix_w, v.pix_h}
+	for i in 0 ..< 2 {
+		limit := max(0, (size[i] - win[i]) / 2)
+		v.view.pan[i] = clamp(v.view.pan[i], -limit, limit)
+	}
+}
+
+// Settles the strip before the view leaves fit, so the image is centered.
+@(private = "file")
+begin_view_change :: proc(v: ^Viewer) {
+	if v.state != .Idle do stop_strip(v)
+}
+
+// Sets the zoom, keeping the image point under `anchor` where it is.
+@(private = "file")
+apply_zoom :: proc(v: ^Viewer, s: ^Slot, anchor: [2]f32, zoom: f32) {
+	z := clamp(zoom, ZOOM_MIN, zoom_max(v, s^))
+	v.view.pan = anchor - (anchor - v.view.pan) * (z / v.view.zoom)
+	v.view.zoom = z
+	clamp_pan(v, s^)
+	request_full_size(v)
+	if pct := zoom_percent(v, s^); pct != v.view.label {
+		v.view.label = pct
+		set_title(v)
+	}
+	v.dirty = true
+}
+
+// Pinch, wheel and trackpad zoom: applied at once, anchored at the pointer.
+zoom_at_pointer :: proc(v: ^Viewer, factor: f32) {
+	s, ok := current_image(v)
+	if !ok do return
+	begin_view_change(v)
+	v.view.animating = false
+	apply_zoom(v, s, pointer(v), v.view.zoom * factor)
+}
+
+// Keyboard zoom: eases toward `target` around the window center. Repeated
+// steps build on the target, so key repeat doesn't stall on the animation.
+zoom_animated :: proc(v: ^Viewer, target: f32, relative := false) {
+	s, ok := current_image(v)
+	if !ok do return
+	begin_view_change(v)
+	base := v.view.target if v.view.animating else v.view.zoom
+	t := clamp(base * target if relative else target, ZOOM_MIN, zoom_max(v, s^))
+	if !v.view.animating do v.view.vel = 0
+	v.view.animating = true
+	v.view.target = t
+	v.view.anchor = {}
+	v.dirty = true
+}
+
+zoom_to_fit :: proc(v: ^Viewer) {
+	zoom_animated(v, 1)
+}
+
+zoom_to_actual :: proc(v: ^Viewer) {
+	if s, ok := current_image(v); ok do zoom_animated(v, actual_zoom(v, s^))
+}
+
+// Lands on fit when a pinch ends close to it.
+pinch_end :: proc(v: ^Viewer) {
+	if v.view.zoom != 1 && abs(v.view.zoom - 1) < ZOOM_SNAP do zoom_to_fit(v)
+}
+
+view_step :: proc(v: ^Viewer, dt: f32) {
+	if !v.view.animating do return
+	s, ok := current_image(v)
+	if !ok {
+		v.view.animating = false
+		return
+	}
+	x := math.ln(v.view.zoom / v.view.target)
+	anim.spring_step(&x, &v.view.vel, dt)
+	if abs(x) < 0.001 && abs(v.view.vel) < 0.01 {
+		v.view.animating = false
+		apply_zoom(v, s, v.view.anchor, v.view.target)
+	} else {
+		apply_zoom(v, s, v.view.anchor, v.view.target * math.exp(x))
+	}
+}
+
+pan_by :: proc(v: ^Viewer, d: [2]f32) {
+	s, ok := current_image(v)
+	if !ok do return
+	v.view.pan += d
+	clamp_pan(v, s^)
+	v.dirty = true
+}
+
+// Arrow and hjkl keys: `dir` is the way the image moves.
+pan_step :: proc(v: ^Viewer, dir: [2]f32) {
+	pan_by(v, dir * [2]f32{v.pix_w, v.pix_h} * PAN_KEY_STEP)
+}
+
+// Notched wheel (lines) or a phase-less precise device (points).
+pan_wheel :: proc(v: ^Viewer, se: platform.Scroll_Event) {
+	d := [2]f32{se.dx, se.dy}
+	if .Shift in se.mods && d.x == 0 do d = {d.y, 0} // macOS already does this for mice
+	pan_by(v, d * (v.pix_w / v.pts_w if se.precise else PAN_PER_WHEEL_LINE * v.pix_h))
+}
+
+// Cmd + scroll. Uses the device direction, so rolling a wheel away or
+// pushing two fingers up zooms in whether or not scrolling is "natural".
+zoom_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
+	dy := -se.dy if se.inverted else se.dy
+	zoom_at_pointer(v, math.exp(dy * (ZOOM_PER_POINT if se.precise else ZOOM_PER_WHEEL_LINE)))
+}
+
+// Quarter turns clockwise (negative: counter-clockwise), turning the
+// offset with the image so the same part stays in view.
+rotate :: proc(v: ^Viewer, dir: int) {
+	s, ok := current_image(v)
+	if !ok do return
+	begin_view_change(v)
+	if v.view.animating {
+		v.view.animating = false
+		v.view.zoom = v.view.target
+	}
+	p := v.view.pan
+	v.view.pan = {-p.y, p.x} if dir > 0 else {p.y, -p.x}
+	v.view.turns = (v.view.turns + (1 if dir > 0 else 3)) & 3
+	clamp_pan(v, s^)
+	request_full_size(v)
+	v.dirty = true
+}
+
+// Width in pixels of the current image fitted to the window; 0 without one.
+current_fit_width :: proc(v: ^Viewer) -> f32 {
+	s, ok := current_image(v)
+	return fit_size(v, shown_aspect(v, s^, v.cur)).x if ok else 0
+}
+
+// Window resized: keep the zoom relative to fit and the image point at the
+// window center in place. `old_fit` is current_fit_width before the resize.
+view_resized :: proc(v: ^Viewer, old_fit: f32) {
+	s, ok := current_image(v)
+	if !ok || old_fit <= 0 do return
+	v.view.pan *= current_fit_width(v) / old_fit
+	clamp_pan(v, s^)
+	request_full_size(v)
+}
+
+// The mouse position, in pixels from the window center.
+@(private = "file")
+pointer :: proc(v: ^Viewer) -> [2]f32 {
+	x, y: f32
+	_ = SDL.GetMouseState(&x, &y)
+	scale := v.pix_w / v.pts_w
+	return {x * scale - v.pix_w / 2, y * scale - v.pix_h / 2}
+}
+
+// Rect (NDC) and texture mapping for the image at `pos`, drawn centered at
+// `x` (NDC). Only the current image carries the view transform.
+image_quad :: proc(v: ^Viewer, s: Slot, pos: int, x: f32) -> (rect: gfx.Rect, uv: gfx.UV_Basis) {
+	size := fit_size(v, shown_aspect(v, s, pos))
+	turns := 0
+	center := [2]f32{x, 0}
+	if pos == v.cur {
+		size *= v.view.zoom
+		turns = v.view.turns
+		center += {v.view.pan.x * 2 / v.pix_w, -v.view.pan.y * 2 / v.pix_h}
+	}
+	return {center.x, center.y, size.x / v.pix_w, size.y / v.pix_h}, gfx.uv_oriented(s.orientation, turns)
+}
+
+// Asks for the current image at full size once its texels are drawn larger
+// than screen pixels.
+request_full_size :: proc(v: ^Viewer) {
+	s, ok := current_image(v)
+	if !ok || s.full != .None do return
+	have := max(s.tex.w, s.tex.h)
+	if have >= max(s.src_w, s.src_h) do return
+	size := current_size(v, s^)
+	if max(size.x, size.y) <= f32(have) do return
+	s.full = .Requested
+	id := id_at(v, v.cur)
+	loader_request(&v.loader, path_of(v, id), id, -1 if v.scanning else v.cur, 0)
+}
+
+// Frees full-size textures of images that are now more than FULL_RADIUS away.
+drop_far_full_size :: proc(v: ^Viewer) {
+	for id, &s in v.slots {
+		if s.full == .None || abs(rel(v, pos_of(v, id))) <= FULL_RADIUS do continue
+		gfx.texture_destroy(&v.r, &s.full_tex)
+		s.full = .None
+	}
+}
+
+// Zoom relative to the image's actual size, in percent; 0 at fit.
+@(private = "file")
+zoom_percent :: proc(v: ^Viewer, s: Slot) -> int {
+	return 0 if v.view.zoom == 1 else int(math.round(100 * v.view.zoom / actual_zoom(v, s)))
+}
+
+// " — 150%" while zoomed.
+zoom_label :: proc(v: ^Viewer) -> string {
+	return fmt.tprintf(" — %d%%", v.view.label) if v.view.label != 0 else ""
+}

@@ -35,15 +35,20 @@ SCAN_TITLE_INTERVAL :: 100 * time.Millisecond
 SCAN_POLL_MS :: 33 // how often the loop wakes to check the scan and redraw its progress
 
 Slot :: struct {
-	tex:    gfx.Texture, // nil handle when decoding failed
-	aspect: f32,
-	err:    decode.Error,
-	detail: string, // owned
+	tex:          gfx.Texture, // display size; nil handle when decoding failed
+	full_tex:     gfx.Texture, // full size, once zooming asked for it
+	full:         Full_State,
+	aspect:       f32, // upright, after EXIF orientation
+	orientation:  int,
+	src_w, src_h: int, // as stored
+	err:          decode.Error,
+	detail:       string, // owned
 }
 
 @(private = "file")
 slot_destroy :: proc(v: ^Viewer, s: ^Slot) {
 	gfx.texture_destroy(&v.r, &s.tex)
+	gfx.texture_destroy(&v.r, &s.full_tex)
 	delete(s.detail)
 	s.detail = ""
 }
@@ -54,6 +59,14 @@ Draw :: struct {
 	pos:     int,
 	x:       f32,
 	opacity: f32,
+}
+
+// What a trackpad scroll gesture does, decided when it begins.
+Scroll_Gesture :: enum {
+	None,
+	Swipe,
+	Pan,
+	Zoom,
 }
 
 Strip_State :: enum {
@@ -91,6 +104,8 @@ Viewer :: struct {
 	pix_w, pix_h:  f32,
 	pts_w, pts_h:  f32,
 	dirty:         bool,
+	view:          View,
+	gesture:       Scroll_Gesture,
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
@@ -108,6 +123,7 @@ Viewer :: struct {
 
 run_viewer :: proc(opts: Options) -> bool {
 	v := Viewer{opts = opts}
+	view_reset(&v)
 	// The walk starts first and runs while the window and GPU come up.
 	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive)
 	defer library.scan_destroy(&v.scan)
@@ -190,6 +206,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		animating := is_animating(&v)
 		strip_moving := v.state == .Momentum || v.state == .Settling
 		update_strip(&v, dt)
+		view_step(&v, dt)
 
 		if v.dirty || animating {
 			v.dirty = false
@@ -213,7 +230,7 @@ initial_display :: proc() -> SDL.DisplayID {
 
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
-	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
+	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0) || v.view.animating
 }
 
 // Switches to the sorted list once the walk is over.
@@ -251,24 +268,66 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .QUIT, .WINDOW_CLOSE_REQUESTED:
 		return false
 	case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
+		old := current_fit_width(v)
 		update_size(v)
+		view_resized(v, old)
 		v.dirty = true
 	case .WINDOW_EXPOSED:
 		v.dirty = true
 	case .WINDOW_FOCUS_LOST:
 		// The gesture's end event may never arrive once focus moves away.
 		if v.state == .Tracking do cancel_swipe(v)
+		v.view.dragging = false
 	case .KEY_DOWN:
+		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
+		pannable := v.view.zoom > 1
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
 			return false
-		case .RIGHT, .SPACE, .L:
+		case .SPACE:
 			navigate(v, 1)
-		case .LEFT, .BACKSPACE, .H:
+		case .BACKSPACE:
 			navigate(v, -1)
+		case .RIGHT, .L:
+			if pannable do pan_step(v, {-1, 0})
+			else do navigate(v, 1)
+		case .LEFT, .H:
+			if pannable do pan_step(v, {1, 0})
+			else do navigate(v, -1)
+		case .UP, .K:
+			if pannable do pan_step(v, {0, 1})
+		case .DOWN, .J:
+			if pannable do pan_step(v, {0, -1})
+		case .EQUALS, .KP_PLUS:
+			zoom_animated(v, ZOOM_KEY_STEP, relative = true)
+		case .MINUS, .KP_MINUS:
+			zoom_animated(v, 1 / ZOOM_KEY_STEP, relative = true)
+		case ._0, .KP_0:
+			zoom_to_fit(v)
+		case ._1, .KP_1:
+			zoom_to_actual(v)
+		case .R:
+			rotate(v, -1 if shift else 1)
 		}
+	case .MOUSE_BUTTON_DOWN:
+		if ev.button.button == SDL.BUTTON_LEFT && v.view.zoom > 1 do v.view.dragging = true
+	case .MOUSE_BUTTON_UP:
+		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
+	case .MOUSE_MOTION:
+		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
+	case .PINCH_UPDATE:
+		zoom_at_pointer(v, ev.pinch.scale)
+	case .PINCH_END:
+		pinch_end(v)
 	case .MOUSE_WHEEL:
-		if !shim do on_scroll(v, {dx = ev.wheel.x, dy = ev.wheel.y})
+		if !shim {
+			m := SDL.GetModState()
+			mods: bit_set[platform.Modifier; u8]
+			if m & {.LSHIFT, .RSHIFT} != {} do mods += {.Shift}
+			if m & {.LCTRL, .RCTRL} != {} do mods += {.Ctrl}
+			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
+			on_scroll(v, {dx = ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED})
+		}
 	}
 	return true
 }
@@ -282,7 +341,6 @@ update_size :: proc(v: ^Viewer) {
 	v.pts_w, v.pts_h = f32(max(w, 1)), f32(max(h, 1))
 }
 
-@(private = "file")
 set_title :: proc(v: ^Viewer) {
 	if v.n == 0 {
 		SDL.SetWindowTitle(v.window, "pixe — no images")
@@ -290,23 +348,20 @@ set_title :: proc(v: ^Viewer) {
 	}
 	path := path_of(v, id_at(v, v.cur), context.temp_allocator)
 	total := fmt.tprint(v.n) if !v.scanning else "…"
-	SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — %d/%s — %s", v.cur + 1, total, path))
+	SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — %d/%s%s — %s", v.cur + 1, total, zoom_label(v), path))
 }
 
 // ---- image list and texture window ----
 
 // Until the scan is done, the only known image is the single file argument.
-@(private = "file")
 id_at :: proc(v: ^Viewer, pos: int) -> int {
 	return v.scan.start_id if v.scanning else int(v.list.order[pos])
 }
 
-@(private = "file")
 pos_of :: proc(v: ^Viewer, id: int) -> int {
 	return 0 if v.scanning else int(v.list.pos[id])
 }
 
-@(private = "file")
 path_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> string {
 	return strings.clone(v.start_path, allocator) if v.scanning else library.path(v.list, id, allocator)
 }
@@ -317,7 +372,6 @@ wrap :: proc(v: ^Viewer, i: int) -> int {
 }
 
 // Signed circular distance from the current position.
-@(private = "file")
 rel :: proc(v: ^Viewer, pos: int) -> int {
 	d := wrap(v, pos - v.cur)
 	return d - v.n if d > v.n / 2 else d
@@ -332,6 +386,7 @@ aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
 @(private = "file")
 go :: proc(v: ^Viewer, dir: int) {
 	v.cur = wrap(v, v.cur + dir)
+	view_reset(v)
 	// Opacity goes by slot (center opaque, sides faded), so finish the fade
 	// when images change slots; otherwise they'd jump between the two.
 	if v.strip_visible do v.side_fade = 1
@@ -358,6 +413,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		_, s := delete_key(&v.slots, k)
 		slot_destroy(v, &s)
 	}
+	drop_far_full_size(v)
 }
 
 @(private = "file")
@@ -368,13 +424,18 @@ process_results :: proc(v: ^Viewer) {
 	defer if skipped do refresh_neighbors(v) // re-request any we came back to
 	for uploaded < UPLOADS_PER_FRAME && len(v.results) > 0 {
 		r := pop_front(&v.results)
-		delete_key(&v.requested, r.id)
 		defer result_destroy(&v.loader, &r)
+		if r.full {
+			if add_full_size(v, &r) do uploaded += 1
+			continue
+		}
+		delete_key(&v.requested, r.id)
 
 		if r.skipped do skipped = true
 		if r.skipped || abs(rel(v, pos_of(v, r.id))) > KEEP_RADIUS do continue
 		// Known sizes keep their shape in the strip; failed slots aren't retried.
 		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
+		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
 		if r.err != .None {
 			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
 			v.slots[r.id] = {aspect = aspect, err = r.err, detail = r.detail}
@@ -389,8 +450,9 @@ process_results :: proc(v: ^Viewer) {
 			v.dirty = true
 			continue
 		}
-		v.slots[r.id] = {tex = tex, aspect = f32(r.src_w) / f32(r.src_h)}
+		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, src_w = r.src_w, src_h = r.src_h}
 		uploaded += 1
+		if r.id == id_at(v, v.cur) do request_full_size(v) // zoomed in before it arrived
 		v.dirty = true
 		if v.opts.stats {
 			fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s",
@@ -400,18 +462,45 @@ process_results :: proc(v: ^Viewer) {
 	}
 }
 
+// Swaps in a full-size texture asked for by request_full_size. Returns true
+// when it uploaded one.
+@(private = "file")
+add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
+	s, ok := &v.slots[r.id]
+	// The slot may have been dropped and made again since the request.
+	if !ok || s.full != .Requested do return false
+	if r.skipped || abs(rel(v, pos_of(v, r.id))) > FULL_RADIUS {
+		s.full = .None
+		return false
+	}
+	if r.err != .None {
+		log.warnf("%s at full size: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
+		s.full = .Failed
+		return false
+	}
+	t0 := time.tick_now()
+	tex, tok := gfx.texture_from_staging(&v.r, &r.staging)
+	if !tok {
+		s.full = .Failed
+		return false
+	}
+	s.full_tex = tex
+	s.full = .Done
+	v.dirty = true
+	if v.opts.stats {
+		fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] full size %s",
+			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)),
+			r.w, r.h, rel(v, pos_of(v, r.id)), path_of(v, r.id, context.temp_allocator))
+	}
+	return true
+}
+
 // ---- strip geometry (NDC) ----
 
 @(private = "file")
 ndc_width :: proc(v: ^Viewer, aspect: f32) -> f32 {
 	va := v.pix_w / v.pix_h
 	return 2 if aspect > va else 2 * aspect / va
-}
-
-@(private = "file")
-ndc_height :: proc(v: ^Viewer, aspect: f32) -> f32 {
-	va := v.pix_w / v.pix_h
-	return 2 * va / aspect if aspect > va else 2
 }
 
 @(private = "file")
@@ -444,17 +533,52 @@ cross_boundaries :: proc(v: ^Viewer, threshold: f32) {
 
 // ---- gestures ----
 
+// The wheel scrolls the content: the list of images at fit, the image itself
+// once zoomed. Cmd (or Ctrl) + scroll zooms.
 @(private = "file")
 on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
+	zoom_mod := se.mods & {.Cmd, .Ctrl} != {}
 	if se.phase == .None && se.momentum == .None {
-		// Notched wheel. Zoom comes in phase 1; for now it steps images.
-		if !se.precise && se.dy != 0 do navigate(v, 1 if se.dy < 0 else -1)
+		// Notched wheel, or a precise device that reports no phases.
+		if zoom_mod {
+			zoom_scroll(v, se)
+		} else if view_transformed(v) {
+			pan_wheel(v, se)
+		} else if !se.precise && se.dy != 0 {
+			navigate(v, 1 if se.dy < 0 else -1)
+		}
 		return
 	}
-	// The OS momentum stream is ignored: we run our own after release.
-	if se.momentum != .None do return
+	// The OS momentum stream carries a pan on; the swipe runs its own momentum.
+	if se.momentum != .None {
+		if v.gesture == .Pan do pan_by(v, {se.dx, se.dy} * (v.pix_w / v.pts_w))
+		return
+	}
 
-	if se.phase == .Began && v.n > 1 do begin_swipe(v)
+	if se.phase == .Began {
+		switch {
+		case zoom_mod:
+			v.gesture = .Zoom
+		case view_transformed(v):
+			v.gesture = .Pan
+		case v.n > 1:
+			v.gesture = .Swipe
+			begin_swipe(v)
+		case:
+			v.gesture = .None
+		}
+	}
+	switch v.gesture {
+	case .None:
+		return
+	case .Zoom:
+		if se.phase == .Began || se.phase == .Changed do zoom_scroll(v, se)
+		return
+	case .Pan:
+		pan_by(v, {se.dx, se.dy} * (v.pix_w / v.pts_w))
+		return
+	case .Swipe:
+	}
 	if v.state != .Tracking do return
 
 	switch se.phase {
@@ -518,7 +642,6 @@ cancel_swipe :: proc(v: ^Viewer) {
 	else do stop_strip(v)
 }
 
-@(private = "file")
 stop_strip :: proc(v: ^Viewer) {
 	v.state = .Idle
 	v.offset, v.velocity = 0, 0
@@ -595,7 +718,7 @@ render :: proc(v: ^Viewer) {
 // Which images are on screen, and where.
 @(private = "file")
 strip_layout :: proc(v: ^Viewer, out: ^[2 * STRIP_SLOTS + 1]Draw) -> int {
-	if (!v.strip_visible && v.side_fade == 0) || v.n < 2 {
+	if (!v.strip_visible && v.side_fade == 0) || v.n < 2 || view_transformed(v) {
 		out[0] = {v.cur, 0, 1}
 		return 1
 	}
@@ -650,7 +773,8 @@ render_scan_screen :: proc(v: ^Viewer) {
 draw_image :: proc(v: ^Viewer, d: Draw) {
 	s, ok := v.slots[id_at(v, d.pos)]
 	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
-	gfx.draw_quad(&v.r, s.tex, {d.x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2}, d.opacity)
+	rect, uv := image_quad(v, s, d.pos, d.x)
+	gfx.draw_quad(&v.r, s.full_tex if s.full_tex.handle != nil else s.tex, rect, d.opacity, uv)
 }
 
 // A card in place of an image that couldn't be shown: what went wrong, the
