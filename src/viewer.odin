@@ -201,6 +201,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer ui.destroy(&v.text, &v.r)
 	if !chrome_init(&v) do return false
 	defer chrome_destroy(&v)
+	if !browse_init(&v) do return false
 
 	shim := platform.scroll_install()
 	if !shim do log.warn("no scroll phase source; trackpad swipe disabled")
@@ -373,10 +374,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		v.grid.tracking = false
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
+		browse_leave(v)
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
-		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift)
+		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
@@ -441,6 +443,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
 	case .MOUSE_MOTION:
 		chrome_motion(v, ev.motion.x, ev.motion.y)
+		browse_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode

@@ -48,6 +48,7 @@ BADGE_LABEL :: "RAW"
 BADGE_TEXT :: 9 // points
 BADGE_INSET :: 5
 BADGE_BG :: ui.Color{0, 0, 0, 0.6}
+TILE_GAP :: 12 // between the folder view's tiles and its photos
 HEADER_BATCH :: 250 * time.Millisecond // header results away from the view wait this long, so they go in together
 
 Mode :: enum u8 {
@@ -92,6 +93,7 @@ Grid :: struct {
 	roots:       [dynamic]Root, // where section paths start
 	home:        string, // absolute; "" if unknown
 	home_name:   string, // its own name, shown after its icon
+	browse:      Browse, // the folder view
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -112,6 +114,7 @@ grid_destroy :: proc(v: ^Viewer) {
 	delete(g.headers)
 	feed.destroy(&g.feed)
 	roots_destroy(v)
+	browse_destroy(v)
 }
 
 // Records an image's upright aspect ratio, from any decode.
@@ -137,8 +140,8 @@ apply_headers :: proc(v: ^Viewer) {
 		// The wanted thumbnail range, widened by its own size.
 		span := g.hi - g.lo + 1
 		for r in g.headers {
-			p := pos_of(v, r.id)
-			if span > 0 && p >= g.lo - span && p <= g.hi + span {
+			c := cell_of_id(v, r.id)
+			if span > 0 && c >= 0 && c >= g.lo - span && c <= g.hi + span {
 				now = true
 				break
 			}
@@ -171,6 +174,7 @@ enter_grid :: proc(v: ^Viewer) {
 	g := &v.grid
 	g.dirty = true
 	g.has_desired = false
+	browse_follow(v)
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)
 	set_title(v)
@@ -188,7 +192,7 @@ enter_image :: proc(v: ^Viewer, pos: int) {
 	// Make room for full-size images. The rows on screen stay, since the grid
 	// comes back to them unless another image is selected meanwhile.
 	keep_lo, keep_end := 0, 0
-	if len(g.feed.cell_x) == v.n do keep_lo, keep_end = feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
+	if len(g.feed.cell_x) == cell_count(v) do keep_lo, keep_end = feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
 	evict_thumbs(v, THUMB_BUDGET_IMAGE, keep_lo, keep_end - 1)
 	view_reset(v)
 	refresh_neighbors(v)
@@ -205,28 +209,38 @@ grid_params :: proc(v: ^Viewer) -> feed.Params {
 		max_row_height = v.pts_h * 0.7,
 		gap = GRID_GAP,
 		padding = GRID_PADDING,
-		header_height = HEADER_HEIGHT if v.grid.folders else 0,
-		section_gap = SECTION_GAP,
+		header_height = HEADER_HEIGHT if v.grid.folders && !browsing(v) else 0,
+		section_gap = SECTION_GAP if !browsing(v) else TILE_GAP,
+		top = BAR_HEIGHT if browsing(v) else 0,
 	}
 }
 
 grid_relayout :: proc(v: ^Viewer) {
 	g := &v.grid
 	f := &g.feed
+	browse_follow(v) // the first layout after the scan
 	g.dirty = false
-	// Positions don't move between layouts except when the scan finishes,
-	// and then the old layout has a different length.
+	n := cell_count(v)
+	// Cells don't move between layouts except when the scan finishes or the
+	// folder view changes folder, and then the old layout usually has a
+	// different length.
 	anchor := -1
 	anchor_y: f32
-	if len(f.rows) > 0 && len(f.cell_x) == v.n {
+	if len(f.rows) > 0 && len(f.cell_x) == n {
 		first, end := feed.positions_in(f, g.scroll, g.scroll + v.pts_h)
-		anchor = v.cur if v.cur >= first && v.cur < end else first
+		cur := cur_cell(v)
+		anchor = cur if cur >= first && cur < end else first
 		if end > first do anchor_y = feed.cell(f, anchor).y - g.scroll
 		else do anchor = -1
 	}
 
 	clear(&f.sections)
-	if g.folders && v.list != nil {
+	if browsing(v) {
+		// The folder tiles, then the folder's own photos on rows of their own.
+		b := &g.browse
+		if len(b.folders) > 0 do append(&f.sections, feed.Section{0, len(b.folders)})
+		if b.count > 0 do append(&f.sections, feed.Section{len(b.folders), b.count})
+	} else if g.folders && v.list != nil {
 		start := 0
 		for p in 1 ..< v.n {
 			if v.list.entries[id_at(v, p)].dir != v.list.entries[id_at(v, p - 1)].dir {
@@ -239,8 +253,11 @@ grid_relayout :: proc(v: ^Viewer) {
 		append(&f.sections, feed.Section{0, v.n})
 	}
 	t0 := time.tick_now()
-	aspects := make([]f32, v.n, context.temp_allocator)
-	for &a, p in aspects do a = known_aspect(v, id_at(v, p))
+	aspects := make([]f32, n, context.temp_allocator)
+	for &a, c in aspects {
+		p := cell_pos(v, c)
+		a = known_aspect(v, id_at(v, p)) if p >= 0 else 1
+	}
 	feed.layout(f, grid_params(v), aspects)
 	if ms := time.duration_milliseconds(time.tick_since(t0)); v.opts.stats && ms > 2 {
 		fmt.eprintfln("layout %5.1f ms  %d images, %d sections, %d rows", ms, v.n, len(f.sections), len(f.rows))
@@ -269,13 +286,16 @@ clamp_scroll :: proc(v: ^Viewer) {
 scroll_to_selection :: proc(v: ^Viewer, animate := true) {
 	g := &v.grid
 	f := &g.feed
-	if v.cur >= len(f.cell_x) || len(f.rows) == 0 do return
-	r := feed.cell(f, v.cur)
+	cur := cur_cell(v)
+	if cur >= len(f.cell_x) || len(f.rows) == 0 do return
+	r := feed.cell(f, cur)
 	top, bottom := r.y - GRID_GAP, r.y + r.h + GRID_GAP
 	// Show the section's header along with its first row, and the padding
-	// above the first row of all. Other rows stay clear of the pinned header.
-	if g.folders do top -= HEADER_HEIGHT if feed.in_first_row(f, v.cur) else PINNED_HEIGHT
-	if f.row_of[v.cur] == 0 do top = 0
+	// above the first row of all. Other rows stay clear of the pinned header
+	// or the folder view's bar.
+	if browsing(v) do top -= BAR_HEIGHT
+	else if g.folders do top -= HEADER_HEIGHT if feed.in_first_row(f, cur) else PINNED_HEIGHT
+	if f.row_of[cur] == 0 do top = 0
 	g.coasting = false
 	from := g.target if g.animating else g.scroll
 	to := from
@@ -374,6 +394,7 @@ set_row_height :: proc(v: ^Viewer, want: f32) {
 }
 
 toggle_folders :: proc(v: ^Viewer) {
+	if browsing(v) do return
 	v.grid.folders = !v.grid.folders
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)
@@ -381,11 +402,17 @@ toggle_folders :: proc(v: ^Viewer) {
 
 // ---- selection ----
 
+// Selects cell `want`, clamped to the cells there are.
 select :: proc(v: ^Viewer, want: int, keep_column := false) {
 	if !keep_column do v.grid.has_desired = false
-	pos := clamp(want, 0, v.n - 1)
-	if pos == v.cur do return
-	v.cur = pos
+	c := clamp(want, 0, cell_count(v) - 1)
+	if c == cur_cell(v) do return
+	if pos := cell_pos(v, c); pos >= 0 {
+		v.grid.browse.sel = -1
+		v.cur = pos
+	} else {
+		v.grid.browse.sel = c
+	}
 	watchdog_input(&v.watchdog, {kind = .Go, pos = v.cur})
 	scroll_to_selection(v)
 	set_title(v)
@@ -394,35 +421,46 @@ select :: proc(v: ^Viewer, want: int, keep_column := false) {
 
 move_rows :: proc(v: ^Viewer, rows: int) {
 	g := &v.grid
+	cur := cur_cell(v)
 	if !g.has_desired {
-		g.desired_x = feed.center_x(&g.feed, v.cur)
+		g.desired_x = feed.center_x(&g.feed, cur)
 		g.has_desired = true
 	}
-	select(v, feed.step_rows(&g.feed, v.cur, rows, g.desired_x), keep_column = true)
+	select(v, feed.step_rows(&g.feed, cur, rows, g.desired_x), keep_column = true)
 }
 
 move_page :: proc(v: ^Viewer, dir: int) {
 	f := &v.grid.feed
-	select(v, feed.page(f, v.cur, dir, v.pts_h, feed.center_x(f, v.cur)))
+	cur := cur_cell(v)
+	select(v, feed.page(f, cur, dir, v.pts_h, feed.center_x(f, cur)))
 }
 
 // Returns false to quit.
-grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
-	if key == .ESCAPE || key == .Q do return false
+grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
+	if key == .Q do return false
+	// In the folder view, Esc goes up a folder and quits at the top.
+	if key == .ESCAPE && !(browsing(v) && browse_up(v)) do return false
 	// Nothing to move through while the scan runs or when it found nothing.
 	if v.scanning || v.n == 0 do return true
 	if v.grid.dirty do grid_relayout(v)
+	cur := cur_cell(v)
 	#partial switch key {
 	case .RETURN, .KP_ENTER:
-		enter_image(v, v.cur)
+		grid_open(v, cur)
+	case .BACKSPACE:
+		if browsing(v) do browse_up(v)
+	case .B:
+		toggle_browse(v)
 	case .LEFT, .H:
-		select(v, v.cur - 1)
+		select(v, cur - 1)
 	case .RIGHT, .L:
-		select(v, v.cur + 1)
+		select(v, cur + 1)
 	case .UP, .K:
-		move_rows(v, -1)
+		if cmd && browsing(v) do browse_up(v)
+		else do move_rows(v, -1)
 	case .DOWN, .J:
-		move_rows(v, 1)
+		if cmd do grid_open(v, cur)
+		else do move_rows(v, 1)
 	case .PAGEDOWN, .N:
 		move_page(v, 1)
 	case .PAGEUP, .P:
@@ -430,9 +468,9 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
 	case .HOME:
 		select(v, 0)
 	case .END:
-		select(v, v.n - 1)
+		select(v, cell_count(v) - 1)
 	case .G:
-		select(v, v.n - 1 if shift else 0)
+		select(v, cell_count(v) - 1 if shift else 0)
 	case .F:
 		if shift do toggle_folders(v)
 	case .EQUALS, .KP_PLUS:
@@ -445,13 +483,19 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
 	return true
 }
 
+// Opens a cell: a folder tile goes into the folder, a photo into image mode.
+grid_open :: proc(v: ^Viewer, c: int) {
+	if pos := cell_pos(v, c); pos >= 0 do enter_image(v, pos)
+	else do browse_open(v, c)
+}
+
 // A click selects; a double click opens. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
-	if click_pinned(v, y) do return
-	pos := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
-	if pos < 0 do return
-	select(v, pos)
-	if clicks == 2 do enter_image(v, pos)
+	if browse_click(v, x, y) || click_pinned(v, y) do return
+	c := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
+	if c < 0 do return
+	select(v, c)
+	if clicks == 2 do grid_open(v, c)
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
@@ -472,19 +516,19 @@ thumb_px :: proc(v: ^Viewer) -> int {
 // wanted range as seen now. evict_thumbs frees the old ones.
 refresh_thumbs :: proc(v: ^Viewer) {
 	g := &v.grid
-	if !g.refresh || v.mode != .Grid || len(g.feed.cell_x) != v.n do return
+	if !g.refresh || v.mode != .Grid || len(g.feed.cell_x) != cell_count(v) do return
 	g.refresh = false
 	margin := v.pts_h * THUMB_MARGIN
 	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
-	headers_set_center(&v.headers, vis_lo)
+	if vis_end > vis_lo do headers_set_center(&v.headers, cell_center_pos(v, vis_lo))
 	lo, end := feed.positions_in(&g.feed, g.scroll - margin, g.scroll + v.pts_h + margin)
 	hi := end - 1
 	if lo != g.lo || hi != g.hi {
 		g.lo, g.hi = lo, hi
 		loader_set_thumb_range(&v.loader, lo, hi)
 		g.tick += 1
-		for p in lo ..= hi {
-			if t, ok := &g.thumbs[id_at(v, p)]; ok do t.seen = g.tick
+		for c in lo ..= hi {
+			if t, ok := &g.thumbs[cell_id(v, c)]; ok do t.seen = g.tick
 		}
 	}
 
@@ -496,13 +540,14 @@ refresh_thumbs :: proc(v: ^Viewer) {
 		cover := int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE)
 		if f32(px) <= f32(cover) * THUMB_REDECODE do px, disk = cover, true
 	}
-	want :: proc(v: ^Viewer, pos, px: int, disk: bool) {
+	// The loader's thumbnail range is in cells.
+	want :: proc(v: ^Viewer, c, px: int, disk: bool) {
 		g := &v.grid
-		id := id_at(v, pos)
+		id := cell_id(v, c)
 		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
 		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
 		g.requested[id] = px
-		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true, disk = disk)
+		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk)
 	}
 	for p in vis_lo ..< vis_end do want(v, p, px, disk)
 	for p in vis_end ..= hi do want(v, p, px, disk)
@@ -522,8 +567,8 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
 		set_aspect(v, r.id, aspect)
 	}
-	pos := pos_of(v, r.id)
-	if v.mode != .Grid || pos < g.lo || pos > g.hi do return false
+	c := cell_of_id(v, r.id)
+	if v.mode != .Grid || c < 0 || c < g.lo || c > g.hi do return false
 	if r.err != .None {
 		if !(r.id in g.logged) {
 			g.logged[r.id] = true
@@ -570,7 +615,7 @@ drop_texture :: proc(v: ^Viewer, t: ^gfx.Texture) {
 }
 
 // Once thumbnails take more than `budget`, destroys the least recently seen
-// ones outside positions keep_lo ..= keep_hi, down to 7/8 of the budget so
+// ones outside cells keep_lo ..= keep_hi, down to 7/8 of the budget so
 // that steady scrolling doesn't evict on every upload. Among thumbnails seen
 // at the same time, the ones farthest from the selection go first. Failed
 // entries hold no texture and are kept, so they aren't retried.
@@ -586,9 +631,9 @@ evict_thumbs :: proc(v: ^Viewer, budget: int, keep_lo, keep_hi: int) {
 	old := make([dynamic]Old, context.temp_allocator)
 	for id, t in g.thumbs {
 		if t.tex.handle == nil do continue
-		p := pos_of(v, id)
-		if p >= keep_lo && p <= keep_hi do continue
-		append(&old, Old{id, t.seen, abs(p - v.cur)})
+		c := cell_of_id(v, id)
+		if c >= 0 && c >= keep_lo && c <= keep_hi do continue
+		append(&old, Old{id, t.seen, abs(c - cur_cell(v)) if c >= 0 else max(int)})
 	}
 	slice.sort_by(old[:], proc(a, b: Old) -> bool {
 		return a.seen < b.seen if a.seen != b.seen else a.dist > b.dist
@@ -625,20 +670,27 @@ render_grid :: proc(v: ^Viewer) {
 			continue
 		}
 		row := f.rows[b.index]
-		for p in row.first ..< row.first + row.count {
-			x0, x1 := px(f.cell_x[p], scale), px(f.cell_x[p] + f.cell_w[p], scale)
-			t, ok := g.thumbs[id_at(v, p)]
+		cur := cur_cell(v)
+		for c in row.first ..< row.first + row.count {
+			x0, x1 := px(f.cell_x[c], scale), px(f.cell_x[c] + f.cell_w[c], scale)
+			id := cell_id(v, c)
+			t, ok := g.thumbs[id]
 			if ok && t.tex.handle != nil {
 				rect := gfx.Rect{(x0 + x1) / v.pix_w - 1, 1 - (y0 + y1) / v.pix_h, (x1 - x0) / v.pix_w, (y1 - y0) / v.pix_h}
 				append(&draws, Thumb_Draw{t.tex, rect, crop_uv(t, (x1 - x0) / (y1 - y0)), t.transform})
 			} else {
 				ui.rect(&v.text, x0, y0, x1, y1, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)
 			}
-			if library.has_raw(v.list, id_at(v, p)) do raw_badge(v, x0, y0, x1, y1, scale)
-			if p == v.cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
+			if pos := cell_pos(v, c); pos < 0 {
+				folder_band(v, g.browse.folders[c], x0, y0, x1, y1, scale)
+			} else if library.has_raw(v.list, id) {
+				raw_badge(v, x0, y0, x1, y1, scale)
+			}
+			if c == cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
 		}
 	}
-	layout_pinned(v)
+	if browsing(v) do layout_bar(v)
+	else do layout_pinned(v)
 
 	ui.flush(&v.text, &v.r)
 	defer gfx.frame_end(&v.r)

@@ -210,7 +210,7 @@ layout_crumbs :: proc(t: ^ui.Text, x, baseline: f32, crumbs: []string, size, max
 pinned_header :: proc(v: ^Viewer) -> (si: int, y, alpha: f32, ok: bool) {
 	g := &v.grid
 	f := &g.feed
-	if !g.folders || len(f.blocks) == 0 || v.list == nil do return
+	if !g.folders || browsing(v) || len(f.blocks) == 0 || v.list == nil do return
 	b := f.blocks[feed.block_at(f, g.scroll)]
 	si = b.index if b.kind == .Header else f.rows[b.index].section
 	// In the gap above a header, block_at already gives that header; the
