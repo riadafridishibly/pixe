@@ -4,6 +4,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "cache"
 import "color"
 import "decode"
 import "gfx"
@@ -26,6 +27,8 @@ Decode_Result :: struct {
 	warning:       string, // owned; a problem that didn't stop the decode
 	full:          bool, // a full-size request (max_px 0), not a display-size one
 	thumb:         bool, // a thumbnail for the grid
+	disk:          bool, // at the stored thumbnail size, through the disk cache
+	cache_hit:     bool, // read from the disk cache
 	max_px:        int, // as requested
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
@@ -54,6 +57,7 @@ Loader :: struct {
 	done:      [dynamic]Decode_Result,
 	wake_type: u32, // SDL user event pushed when a result is ready; 0 = don't wake
 	device:    ^SDL.GPUDevice,
+	cache:     ^cache.Cache, // nil: no disk cache
 
 	// Jobs whose position is further than `radius` (circularly, over `count`
 	// images) from `center` are skipped when a worker picks them up. radius 0
@@ -77,6 +81,7 @@ Job :: struct {
 	pos:    int,
 	max_px: int,
 	thumb:  bool,
+	disk:   bool,
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -110,10 +115,12 @@ loader_destroy :: proc(l: ^Loader) {
 // negative pos is never skipped as out of range. max_px 0 decodes at full
 // size (within the GPU's texture limit). The loader takes ownership of
 // `path` (context.allocator). Thumbnail jobs are kept or skipped by the
-// thumbnail range instead of the distance from the center.
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false) {
+// thumbnail range instead of the distance from the center. A `disk`
+// thumbnail is read from the disk cache, or made at its stored size and
+// saved there; max_px is then only echoed back in the result.
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false) {
 	job := new(Job)
-	job^ = {l, path, id, pos, max_px, thumb}
+	job^ = {l, path, id, pos, max_px, thumb, disk && l.cache != nil}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -135,7 +142,7 @@ run_job :: proc(task: thread.Task) {
 
 	res: Decode_Result
 	if is_stale(l, job) {
-		res = {id = job.id, skipped = true, full = job.max_px == 0 && !job.thumb, thumb = job.thumb, max_px = job.max_px}
+		res = {id = job.id, skipped = true, full = job.max_px == 0 && !job.thumb, thumb = job.thumb, disk = job.disk, max_px = job.max_px}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -168,7 +175,16 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.id = job.id
 	res.full = job.max_px == 0 && !job.thumb
 	res.thumb = job.thumb
+	res.disk = job.disk
 	res.max_px = job.max_px
+	if job.disk {
+		if path, m, ok := cache.thumb_lookup(l.cache, job.id, context.temp_allocator); ok {
+			if decode_cached(l, job, path, m, &res) do return
+			cache.thumb_forget(l.cache, job.id)
+		}
+		decode_for_cache(l, job, &res)
+		return
+	}
 	j: decode.Jpeg
 	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return
@@ -180,18 +196,8 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.transform = profile.gpu
 	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
 
-	dst: []u8
-	if l.device != nil {
-		ok: bool
-		res.staging, dst, ok = gfx.staging_create(l.device, j.w, j.h)
-		if !ok {
-			res.err = .Gpu_Memory
-			return
-		}
-	} else {
-		res.pixels = make([]u8, j.w * j.h * 4)
-		dst = res.pixels
-	}
+	dst := pixels_create(l, &res, j.w, j.h)
+	if dst == nil do return
 	if profile.status == .Cpu {
 		// LUT-based profile: lcms2 converts the pixels here. Upload buffers
 		// are write-combined, so slow to read back; decode to the heap and
@@ -203,7 +209,91 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	} else {
 		res.err, res.detail = decode.jpeg_decode(&j, dst)
 	}
-	if l.device != nil do gfx.staging_unmap(l.device, res.staging)
-	if res.err != .None do release_pixels(l, &res)
+	pixels_done(l, &res)
 	return
+}
+
+// Where the result's pixels go: a mapped GPU upload buffer, or the heap
+// without a device. Sets res.err and returns nil on failure.
+@(private = "file")
+pixels_create :: proc(l: ^Loader, res: ^Decode_Result, w, h: int) -> []u8 {
+	if l.device == nil {
+		res.pixels = make([]u8, w * h * 4)
+		return res.pixels
+	}
+	dst: []u8
+	ok: bool
+	res.staging, dst, ok = gfx.staging_create(l.device, w, h)
+	if !ok do res.err = .Gpu_Memory
+	return dst
+}
+
+// Unmaps the upload buffer once written, and frees it if the decode failed.
+@(private = "file")
+pixels_done :: proc(l: ^Loader, res: ^Decode_Result) {
+	if l.device != nil && res.staging.buf != nil do gfx.staging_unmap(l.device, res.staging)
+	if res.err != .None do release_pixels(l, res)
+}
+
+// A thumbnail from the disk cache: already in sRGB, with the original's size
+// and orientation from its row. Returns false if the file can't be read.
+@(private = "file")
+decode_cached :: proc(l: ^Loader, job: ^Job, path: string, m: cache.Meta, res: ^Decode_Result) -> bool {
+	j, err, detail := decode.jpeg_open(path, 0)
+	delete(detail)
+	if err != .None do return false
+	defer decode.jpeg_close(&j)
+	dst := pixels_create(l, res, j.w, j.h)
+	if dst == nil do return true // out of GPU memory, not a cache problem
+	res.err, res.detail = decode.jpeg_decode(&j, dst)
+	pixels_done(l, res)
+	if res.err != .None {
+		delete(res.detail)
+		res.err, res.detail = .None, ""
+		return false
+	}
+	res.w, res.h = j.w, j.h
+	res.src_w, res.src_h = int(m.w), int(m.h)
+	res.orientation = int(m.orientation)
+	res.cache_hit = true
+	return true
+}
+
+// Decodes the original just large enough for the stored size, converts it to
+// sRGB and shrinks it, saves it to the disk cache, and returns the shrunk
+// image.
+@(private = "file")
+decode_for_cache :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
+	c := l.cache
+	j: decode.Jpeg
+	j, res.err, res.detail = decode.jpeg_open(job.path, c.opts.thumb_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, by_short = true)
+	if res.err != .None do return
+	defer decode.jpeg_close(&j)
+	res.src_w, res.src_h = j.src_w, j.src_h
+	res.orientation = j.orientation
+	res.warning, j.warning = j.warning, ""
+	profile := color.lookup(j.icc)
+	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
+
+	full := make([]u8, j.w * j.h * 4)
+	defer delete(full)
+	res.err, res.detail = decode.jpeg_decode(&j, full)
+	if res.err != .None do return
+	color.to_srgb(profile, full)
+
+	small, sw, sh, jpeg, ok := cache.make_thumb(c, full, j.w, j.h)
+	defer {
+		if raw_data(small) != raw_data(full) do delete(small)
+		delete(jpeg)
+	}
+	if ok {
+		_ = cache.thumb_store(c, job.id, {i32(j.src_w), i32(j.src_h), u8(j.orientation)}, jpeg)
+	} else {
+		small, sw, sh = full, j.w, j.h // show it anyway, just don't save it
+	}
+	dst := pixels_create(l, res, sw, sh)
+	if dst == nil do return
+	copy(dst, small[:sw * sh * 4])
+	pixels_done(l, res)
+	res.w, res.h = sw, sh
 }

@@ -89,6 +89,39 @@ convert :: proc(p: Profile, src, dst: []u8) {
 	cmsDoTransform(p.cpu, raw_data(src), raw_data(dst), u32(len(src) / 4))
 }
 
+// Converts decoded RGBA8 pixels to sRGB in place on the CPU, for any profile
+// lookup() returned: lcms2 for .Cpu, the shader's math for .Gpu, nothing
+// otherwise. Used for thumbnails stored on disk, which are kept in sRGB.
+to_srgb :: proc(p: Profile, pixels: []u8) {
+	#partial switch p.status {
+	case .Cpu:
+		convert(p, pixels, pixels)
+	case .Gpu:
+		t := p.gpu
+		for i := 0; i + 4 <= len(pixels); i += 4 {
+			lin := [3]f32{t.lut[pixels[i]].r, t.lut[pixels[i + 1]].g, t.lut[pixels[i + 2]].b}
+			for row in 0 ..< 3 {
+				o := clamp(linalg.dot(t.rows[row].xyz, lin), 0, 1)
+				pixels[i + row] = encode_table[int(o * (ENCODE_STEPS - 1) + 0.5)]
+			}
+		}
+	}
+}
+
+// srgb_encode for linear values in 0..1, in ENCODE_STEPS even steps. 4096
+// steps keep results within a level of the exact curve, except near black,
+// where the curve is steepest and a step is 0.8 levels.
+@(private = "file") ENCODE_STEPS :: 4096
+@(private = "file") encode_table: [ENCODE_STEPS]u8
+
+@(private = "file", init)
+init_encode_table :: proc "contextless" () {
+	context = runtime.default_context()
+	for &v, i in encode_table {
+		v = u8(srgb_encode(f32(i) / (ENCODE_STEPS - 1)) * 255 + 0.5)
+	}
+}
+
 // Frees what build() made with a plain allocator; for tests and tools.
 // Profiles from lookup() are shared and never freed.
 destroy :: proc(p: ^Profile, allocator := context.allocator) {

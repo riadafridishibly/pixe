@@ -8,6 +8,7 @@ import "core:time"
 import "core:math"
 import "core:path/filepath"
 import "anim"
+import "cache"
 import "color"
 import "decode"
 import "gfx"
@@ -103,6 +104,7 @@ Viewer :: struct {
 	title_at:      time.Tick,
 	loader:        Loader,
 	headers:       Headers,
+	cache:         ^cache.Cache, // nil without the disk cache
 	results:       [dynamic]Decode_Result,
 	display_px:    int,
 	refresh_hz:    f32,
@@ -180,7 +182,19 @@ run_viewer :: proc(opts: Options) -> bool {
 		if dm.refresh_rate > 0 do v.refresh_hz = dm.refresh_rate
 	}
 
+	if opts.cache {
+		v.cache = cache.open({
+			dir = opts.cache_dir,
+			thumb_px = opts.cache_px,
+			quality = opts.cache_q,
+			limit = i64(opts.cache_gb * (1 << 30)),
+			stats = opts.stats,
+		})
+	}
+	defer cache.close(v.cache) // after the loader and header pass, which write to it
+
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
+	v.loader.cache = v.cache
 	defer {
 		loader_destroy(&v.loader)
 		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
@@ -294,7 +308,17 @@ poll_scan :: proc(v: ^Viewer) {
 	if v.mode == .Image do refresh_neighbors(v)
 	set_title(v)
 	resize(&v.grid.aspects, len(v.list.entries))
-	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.opts.stats)
+	if c := v.cache; c != nil {
+		// Before the first layout, so known images never show as squares.
+		cache.load(c, v.list)
+		for m, id in c.meta {
+			if !c.known[id] || m.w <= 0 || m.h <= 0 || known_aspect(v, id) != 0 do continue
+			aspect := f32(m.w) / f32(m.h)
+			if gfx.swaps_axes(int(m.orientation)) do aspect = 1 / aspect
+			v.grid.aspects[id] = aspect
+		}
+	}
+	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
 }
 
 @(private = "file")

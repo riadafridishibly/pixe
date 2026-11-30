@@ -23,9 +23,15 @@ foreign tj {
 	tj3GetErrorStr :: proc(h: rawptr) -> cstring ---
 	tj3GetICCProfile :: proc(h: rawptr, buf: ^[^]u8, size: ^c.size_t) -> c.int ---
 	tj3Free :: proc(p: rawptr) ---
+	tj3Set :: proc(h: rawptr, param: c.int, value: c.int) -> c.int ---
+	tj3Compress8 :: proc(h: rawptr, src: [^]u8, width, pitch, height: c.int, pf: c.int, out: ^[^]u8, size: ^c.size_t) -> c.int ---
 }
 
+@(private) TJINIT_COMPRESS :: 0
 @(private) TJINIT_DECOMPRESS :: 1
+@(private) TJPARAM_QUALITY :: 3
+@(private) TJPARAM_SUBSAMP :: 4
+@(private) TJSAMP_420 :: 2
 @(private) TJPARAM_JPEGWIDTH :: 5
 @(private) TJPARAM_JPEGHEIGHT :: 6
 @(private) TJPF_RGBA :: 7
@@ -73,13 +79,14 @@ Jpeg :: struct {
 	warning:      string, // owned; a problem that didn't stop the image from opening
 }
 
-// Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side is still at
-// least `max_px`; `max_px` = 0 keeps full size. The output is then scaled
+// Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side (or shorter
+// side, with `by_short`) is still at least `max_px`; `max_px` = 0 keeps full
+// size. The output is then scaled
 // down further if needed so its longer side fits in `limit_px` (0 = no
 // limit), e.g. the GPU's largest texture. It is not resampled beyond that;
 // the GPU does the rest. On failure, `detail` holds the OS or libjpeg
 // message (allocated, may be empty).
-jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Error, detail: string) {
+jpeg_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false) -> (j: Jpeg, err: Error, detail: string) {
 	data, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil do return {}, .Read, strings.clone(os.error_string(rerr))
 	if len(data) == 0 {
@@ -117,8 +124,9 @@ jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Er
 
 	denom := 1
 	if max_px > 0 {
+		side := min(j.src_w, j.src_h) if by_short else max(j.src_w, j.src_h)
 		for d in ([]int{8, 4, 2}) {
-			if max(j.src_w, j.src_h) / d >= max_px {
+			if side / d >= max_px {
 				denom = d
 				break
 			}
@@ -157,6 +165,27 @@ jpeg_close :: proc(j: ^Jpeg) {
 	delete(j.icc)
 	delete(j.warning)
 	j^ = {}
+}
+
+// Compresses RGBA8 pixels (alpha is dropped) at `quality` (1-100) with 4:2:0
+// chroma. The result is allocated with `allocator`.
+jpeg_encode :: proc(pixels: []u8, w, h, quality: int, allocator := context.allocator) -> (out: []u8, ok: bool) {
+	assert(len(pixels) >= w * h * 4)
+	handle := tj3Init(TJINIT_COMPRESS)
+	if handle == nil do return
+	defer tj3Destroy(handle)
+	tj3Set(handle, TJPARAM_QUALITY, c.int(quality))
+	tj3Set(handle, TJPARAM_SUBSAMP, TJSAMP_420)
+	buf: [^]u8
+	size: c.size_t
+	if tj3Compress8(handle, raw_data(pixels), c.int(w), c.int(w * 4), c.int(h), TJPF_RGBA, &buf, &size) != 0 {
+		tj3Free(buf)
+		return
+	}
+	defer tj3Free(buf)
+	out = make([]u8, int(size), allocator)
+	copy(out, buf[:size])
+	return out, true
 }
 
 // Copies the ICC profile that tj3DecompressHeader extracted from the APP2

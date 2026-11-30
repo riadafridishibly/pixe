@@ -483,18 +483,25 @@ refresh_thumbs :: proc(v: ^Viewer) {
 		}
 	}
 
+	// Rows the stored thumbnails cover come from the disk cache; taller ones
+	// decode the original, showing the stored thumbnail until it arrives.
 	px := thumb_px(v)
-	want :: proc(v: ^Viewer, pos, px: int) {
+	disk := false
+	if v.cache != nil {
+		cover := int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE)
+		if f32(px) <= f32(cover) * THUMB_REDECODE do px, disk = cover, true
+	}
+	want :: proc(v: ^Viewer, pos, px: int, disk: bool) {
 		g := &v.grid
 		id := id_at(v, pos)
 		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
 		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
 		g.requested[id] = px
-		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true)
+		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true, disk = disk)
 	}
-	for p in vis_lo ..< vis_end do want(v, p, px)
-	for p in vis_end ..= hi do want(v, p, px)
-	for p := vis_lo - 1; p >= lo; p -= 1 do want(v, p, px)
+	for p in vis_lo ..< vis_end do want(v, p, px, disk)
+	for p in vis_end ..= hi do want(v, p, px, disk)
+	for p := vis_lo - 1; p >= lo; p -= 1 do want(v, p, px, disk)
 }
 
 // Takes a finished thumbnail decode. Returns true when it uploaded a texture.
@@ -536,8 +543,9 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	evict_thumbs(v, THUMB_BUDGET, g.lo, g.hi)
 	v.dirty = true
 	if v.opts.stats {
-		fmt.eprintfln("thumb  %6.1f ms  upload %5.1f ms  %dx%d  kept %d MB  %s",
-			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)), r.w, r.h,
+		from := "cached" if r.cache_hit else "made" if r.disk else "original"
+		fmt.eprintfln("thumb  %6.1f ms  upload %5.1f ms  %dx%d %-8s kept %d MB  %s",
+			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)), r.w, r.h, from,
 			g.thumb_bytes >> 20, path_of(v, r.id, context.temp_allocator))
 	}
 	return true

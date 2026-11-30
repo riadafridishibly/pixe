@@ -30,7 +30,7 @@ esac
 
 mkdir -p build
 if [[ $mode == test ]]; then
-	for pkg in src/color src/decode src/feed; do
+	for pkg in src/cache src/color src/decode src/feed src/library; do
 		odin test "$pkg" "${flags[@]}" -out:build/test-"$(basename "$pkg")"
 	done
 	exit

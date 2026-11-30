@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "cache"
 import "decode"
 import "gfx"
 import "library"
@@ -15,6 +16,9 @@ import SDL "vendor:sdl3"
 // `center` (the top of the view, or the open image), so the area being
 // looked at fills first and the rest of the library follows. These threads
 // are separate from the decode pool, so thumbnails never queue behind them.
+//
+// Images the disk cache already knows are skipped, and what the pass reads is
+// written back to it, so a library is read once until its files change.
 //
 // The workers spend nearly all their time waiting on reads, so there are
 // several, at normal priority. On a USB disk busy with thumbnail decodes a
@@ -33,6 +37,7 @@ Headers :: struct {
 	list:      ^library.List, // finished scan; read-only from here on
 	threads:   [HEADER_THREADS]^thread.Thread,
 	wake_type: u32, // SDL user event pushed after each chunk
+	cache:     ^cache.Cache, // nil without the disk cache
 	stats:     bool,
 	center:    int, // atomic; a position
 	quitting:  bool, // atomic
@@ -42,16 +47,18 @@ Headers :: struct {
 	taken:     []bool, // by chunk
 	chunks:    int, // finished
 	failed:    int, // headers that couldn't be read
+	skipped:   int, // known from the disk cache
 	done:      [dynamic]Header_Result,
 	started:   time.Tick,
 }
 
 // Starts reading the headers of every image in `list`, nearest `center` first.
-headers_start :: proc(h: ^Headers, list: ^library.List, center: int, wake_type: u32, stats: bool) {
+headers_start :: proc(h: ^Headers, list: ^library.List, center: int, wake_type: u32, c: ^cache.Cache, stats: bool) {
 	n := library.list_len(list)
 	if n == 0 do return
 	h.list = list
 	h.wake_type = wake_type
+	h.cache = c
 	h.stats = stats
 	h.center = center
 	h.taken = make([]bool, (n + HEADER_CHUNK - 1) / HEADER_CHUNK)
@@ -95,11 +102,21 @@ header_worker :: proc(h: ^Headers) {
 		c := take_chunk(h)
 		if c < 0 do break
 		clear(&batch)
-		failed := 0
+		failed, skipped := 0, 0
 		for p in c * HEADER_CHUNK ..< min((c + 1) * HEADER_CHUNK, n) {
 			if sync.atomic_load(&h.quitting) do return
 			id := int(h.list.order[p])
-			hdr, ok := decode.jpeg_header(library.path(h.list, id, context.temp_allocator), buf)
+			if h.cache != nil && h.cache.known[id] {
+				skipped += 1
+				continue
+			}
+			hdr, ok, io_error := decode.jpeg_header(library.path(h.list, id, context.temp_allocator), buf)
+			// A failed read may work next time, so only a file that was read
+			// and isn't a JPEG is recorded as unreadable.
+			if h.cache != nil && !io_error {
+				m := cache.Meta{i32(hdr.w), i32(hdr.h), u8(hdr.orientation)} if ok else {}
+				cache.put_meta(h.cache, id, m)
+			}
 			if !ok {
 				failed += 1
 				continue
@@ -115,11 +132,13 @@ header_worker :: proc(h: ^Headers) {
 			append(&h.done, ..batch[:])
 			h.chunks += 1
 			h.failed += failed
+			h.skipped += skipped
 			if h.stats && h.chunks == len(h.taken) {
-				fmt.eprintfln("headers %.0f ms: %d images, %d not read",
-					time.duration_milliseconds(time.tick_since(h.started)), n, h.failed)
+				fmt.eprintfln("headers %.0f ms: %d images, %d known from the cache, %d not read",
+					time.duration_milliseconds(time.tick_since(h.started)), n, h.skipped, h.failed)
 			}
 		}
+		if len(batch) == 0 do continue // nothing for the main thread
 		if h.wake_type != 0 {
 			ev: SDL.Event
 			ev.type = SDL.EventType(h.wake_type)

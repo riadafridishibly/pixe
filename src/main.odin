@@ -5,6 +5,7 @@ import "core:log"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "cache"
 
 USAGE :: `usage: pixe [options] <dir | image.jpg | images...>
        pixe --bench-thumbs [--size=512] [--threads=N] <dir...>
@@ -18,6 +19,14 @@ options:
   --folders         group thumbnails by folder, with a header for each
   --full-path       start folder paths at the root, not at the opened folder
   --stats           print scan, decode and frame timing to stderr
+
+disk cache (image sizes and thumbnails, kept between launches):
+  --no-cache            don't read or write it
+  --cache-dir=PATH      where it lives (default: the user cache folder, then pixe)
+  --cache-thumb-px=N    short side of stored thumbnails, in pixels (default 400)
+  --cache-quality=N     JPEG quality of stored thumbnails, 50-95 (default 85)
+  --cache-limit=GB      drop the folders unused longest beyond this (default 5)
+  --clean-cache         delete the cache and exit
 `
 
 Options :: struct {
@@ -31,12 +40,18 @@ Options :: struct {
 	folders:      bool,
 	full_path:    bool,
 	inputs:       [dynamic]string,
+	cache:        bool,
+	cache_dir:    string,
+	cache_px:     int,
+	cache_q:      int,
+	cache_gb:     f64,
+	clean_cache:  bool,
 }
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Info when !ODIN_DEBUG else .Debug)
 
-	opts := Options{size = 512, strip_gap = 20, thumb_size = 200}
+	opts := Options{size = 512, strip_gap = 20, thumb_size = 200, cache = true, cache_px = 400, cache_q = 85, cache_gb = 5}
 	for arg in os.args[1:] {
 		switch {
 		case arg == "--bench-thumbs":
@@ -49,6 +64,22 @@ main :: proc() {
 			opts.folders = true
 		case arg == "--full-path":
 			opts.full_path = true
+		case arg == "--no-cache":
+			opts.cache = false
+		case arg == "--clean-cache":
+			opts.clean_cache = true
+		case strings.has_prefix(arg, "--cache-dir="):
+			opts.cache_dir = arg[len("--cache-dir="):]
+			if opts.cache_dir == "" do bad_option(arg)
+		case strings.has_prefix(arg, "--cache-thumb-px="):
+			ok: bool
+			if opts.cache_px, ok = strconv.parse_int(arg[len("--cache-thumb-px="):]); !ok || opts.cache_px < 64 || opts.cache_px > 2048 do bad_option(arg)
+		case strings.has_prefix(arg, "--cache-quality="):
+			ok: bool
+			if opts.cache_q, ok = strconv.parse_int(arg[len("--cache-quality="):]); !ok || opts.cache_q < 50 || opts.cache_q > 95 do bad_option(arg)
+		case strings.has_prefix(arg, "--cache-limit="):
+			ok: bool
+			if opts.cache_gb, ok = strconv.parse_f64(arg[len("--cache-limit="):]); !ok || opts.cache_gb <= 0 do bad_option(arg)
 		case strings.has_prefix(arg, "--thumb-size="):
 			ok: bool
 			if opts.thumb_size, ok = strconv.parse_f32(arg[len("--thumb-size="):]); !ok || opts.thumb_size <= 0 do bad_option(arg)
@@ -69,6 +100,24 @@ main :: proc() {
 		case:
 			append(&opts.inputs, arg)
 		}
+	}
+	if opts.cache_dir == "" {
+		ok: bool
+		if opts.cache_dir, ok = cache.default_dir(); !ok {
+			if opts.clean_cache {
+				fmt.eprintln("can't find the user cache folder; pass --cache-dir")
+				os.exit(1)
+			}
+			opts.cache = false
+		}
+	}
+	if opts.clean_cache {
+		if !cache.clean(opts.cache_dir) {
+			fmt.eprintfln("couldn't delete everything in %s", opts.cache_dir)
+			os.exit(1)
+		}
+		fmt.printfln("deleted the cache in %s", opts.cache_dir)
+		return
 	}
 	if len(opts.inputs) == 0 {
 		fmt.eprint(USAGE)

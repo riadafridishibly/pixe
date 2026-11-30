@@ -271,3 +271,35 @@ lookup_caches :: proc(t: ^testing.T) {
 	testing.expect(t, a.gpu != nil && a == b)
 	testing.expect_value(t, lookup(nil), Profile{})
 }
+
+// The CPU path for stored thumbnails rounds to the same levels as the shader's
+// math, give or take one.
+@(test)
+to_srgb_matches_shader_math :: proc(t: ^testing.T) {
+	for name in ([]string{"Display P3.icc", "AdobeRGB1998.icc", "Generic Gray Profile.icc"}) {
+		icc := load(name) or_continue
+		defer delete(icc)
+		p := build(icc)
+		defer destroy(&p)
+		if !testing.expect(t, p.status == .Gpu) do continue
+		pixels: [dynamic]u8
+		defer delete(pixels)
+		for r := 0; r < 256; r += 5 {
+			for g := 0; g < 256; g += 15 {
+				for b := 0; b < 256; b += 15 do append(&pixels, u8(r), u8(g), u8(b), 255)
+			}
+		}
+		src := make([]u8, len(pixels))
+		defer delete(src)
+		copy(src, pixels[:])
+		to_srgb(p, pixels[:])
+		worst: f32
+		for i := 0; i < len(src); i += 4 {
+			want := apply(p.gpu, {src[i], src[i + 1], src[i + 2]})
+			for ch in 0 ..< 3 do worst = max(worst, abs(f32(pixels[i + ch]) - want[ch]))
+			testing.expect_value(t, pixels[i + 3], 255)
+		}
+		log.infof("%-28s to_srgb max error %.2f levels", name, worst)
+		testing.expectf(t, worst <= 1, "%s: off by %.2f levels", name, worst)
+	}
+}

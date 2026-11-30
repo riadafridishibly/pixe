@@ -12,14 +12,15 @@ Header :: struct {
 // `buf` (scratch space; 16 KB keeps it to one read for most files), and stops
 // at the frame header, or at the image data if no Exif block came before the
 // frame header (jpeg_orientation looks that far too). Returns false if the
-// file can't be read or has no frame header before the image data.
-jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
+// file can't be read or has no frame header before the image data;
+// `io_error` then tells the first apart, which may succeed on another try.
+jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
-	if err != nil do return
+	if err != nil do return {}, false, true
 	defer os.close(f)
 
 	base: i64 // file offset of buf[0]
-	n := fill(f, buf, 0)
+	n := fill(f, buf, 0, &io_error) or_return
 	if n < 4 || buf[0] != 0xFF || buf[1] != 0xD8 do return
 	hdr.orientation = 1
 	exif := false
@@ -28,7 +29,7 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 		if i + 4 > n {
 			base += i64(i)
 			i = 0
-			n = fill(f, buf, base)
+			n = fill(f, buf, base, &io_error) or_return
 			if n < 4 do return
 		}
 		if buf[i] != 0xFF do return
@@ -53,7 +54,7 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 			if i + 2 + size > n && i > 0 {
 				base += i64(i)
 				i = 0
-				n = fill(f, buf, base)
+				n = fill(f, buf, base, &io_error) or_return
 				if n < 4 do return
 			}
 			seg := buf[i + 4:min(i + 2 + size, n)]
@@ -74,8 +75,14 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 	}
 }
 
+// Reads from `offset` into buf; false, with io_error set, if the read failed
+// before the end of the file.
 @(private = "file")
-fill :: proc(f: ^os.File, buf: []u8, offset: i64) -> int {
-	n, _ := os.read_at(f, buf, offset)
-	return max(n, 0)
+fill :: proc(f: ^os.File, buf: []u8, offset: i64, io_error: ^bool) -> (int, bool) {
+	n, err := os.read_at(f, buf, offset)
+	if err != nil && err != .EOF && n <= 0 {
+		io_error^ = true
+		return 0, false
+	}
+	return max(n, 0), true
 }
