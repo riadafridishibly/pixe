@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:slice"
 import "core:time"
 import "anim"
 import "color"
@@ -16,7 +17,8 @@ import SDL "vendor:sdl3"
 // Thumbnail mode: the feed laid out in points, scrolled vertically. The
 // selection is v.cur, shared with image mode, so leaving an image selects it
 // here. Thumbnails are decoded for the rows on screen and one screen above
-// and below, and dropped outside that.
+// and below. Ones that scroll out of that range stay on the GPU until the
+// total passes THUMB_BUDGET, then the least recently seen go first.
 //
 // Aspect ratios are only known once an image has been decoded (here or in
 // image mode); until then cells are square. When they arrive the layout is
@@ -36,6 +38,7 @@ ROW_ZOOM_PER_POINT :: 0.005 // log row height per point of Cmd + trackpad scroll
 THUMB_MARGIN :: 1.0 // view heights kept above and below the visible rows
 THUMB_OVERSAMPLE :: 1.5 // decode size over the row height, for wide cells
 THUMB_REDECODE :: 1.3 // decode again once cells are this much larger than the texture was made for
+THUMB_BUDGET :: 512 << 20 // bytes of thumbnail textures kept outside the wanted range
 UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
 THUMB_COST_IMAGE :: 4
 
@@ -50,6 +53,7 @@ Thumb :: struct {
 	transform:   ^color.Transform,
 	max_px:      int, // decode size it was asked for
 	err:         decode.Error,
+	seen:        u64, // Grid.tick when it was last in the wanted range
 }
 
 Grid :: struct {
@@ -69,8 +73,10 @@ Grid :: struct {
 	has_desired: bool,
 	aspects:     [dynamic]f32, // by entry id; 0 = not known yet
 	thumbs:      map[int]Thumb, // by entry id
+	thumb_bytes: int, // GPU memory of all textures in thumbs
+	tick:        u64, // bumped each time the wanted range moves
 	requested:   map[int]int, // by entry id: max_px asked for
-	lo, hi:      int, // positions kept and wanted from the loader
+	lo, hi:      int, // positions wanted from the loader, never evicted
 	refresh:     bool, // look for thumbnails to request
 	logged:      map[int]bool, // entry ids whose thumbnail failure was logged
 	roots:       [dynamic]Root, // where section paths start
@@ -433,13 +439,9 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	if lo != g.lo || hi != g.hi {
 		g.lo, g.hi = lo, hi
 		loader_set_thumb_range(&v.loader, lo, hi)
-		far := make([dynamic]int, context.temp_allocator)
-		for id in g.thumbs {
-			if p := pos_of(v, id); p < lo || p > hi do append(&far, id)
-		}
-		for id in far {
-			_, t := delete_key(&g.thumbs, id)
-			gfx.texture_destroy(&v.r, &t.tex)
+		g.tick += 1
+		for p in lo ..= hi {
+			if t, ok := &g.thumbs[id_at(v, p)]; ok do t.seen = g.tick
 		}
 	}
 
@@ -490,14 +492,54 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	t0 := time.tick_now()
 	tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 	if !ok do return false
-	if old, had := &g.thumbs[r.id]; had do gfx.texture_destroy(&v.r, &old.tex)
-	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, max_px = r.max_px}
+	if old, had := &g.thumbs[r.id]; had do drop_texture(v, &old.tex)
+	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, max_px = r.max_px, seen = g.tick}
+	g.thumb_bytes += texture_bytes(tex)
+	evict_thumbs(v)
 	v.dirty = true
 	if v.opts.stats {
-		fmt.eprintfln("thumb  %6.1f ms  upload %5.1f ms  %dx%d  %s",
-			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)), r.w, r.h, path_of(v, r.id, context.temp_allocator))
+		fmt.eprintfln("thumb  %6.1f ms  upload %5.1f ms  %dx%d  kept %d MB  %s",
+			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)), r.w, r.h,
+			g.thumb_bytes >> 20, path_of(v, r.id, context.temp_allocator))
 	}
 	return true
+}
+
+@(private = "file")
+texture_bytes :: proc(t: gfx.Texture) -> int {
+	return t.w * t.h * 4
+}
+
+@(private = "file")
+drop_texture :: proc(v: ^Viewer, t: ^gfx.Texture) {
+	v.grid.thumb_bytes -= texture_bytes(t^)
+	gfx.texture_destroy(&v.r, t)
+}
+
+// Once thumbnails take more than THUMB_BUDGET, destroys the least recently
+// seen ones outside the wanted range, down to 7/8 of the budget so that
+// steady scrolling doesn't evict on every upload. Failed entries hold no
+// texture and are kept, so they aren't retried.
+@(private = "file")
+evict_thumbs :: proc(v: ^Viewer) {
+	g := &v.grid
+	if g.thumb_bytes <= THUMB_BUDGET do return
+	Old :: struct {
+		id:   int,
+		seen: u64,
+	}
+	old := make([dynamic]Old, context.temp_allocator)
+	for id, t in g.thumbs {
+		if t.tex.handle == nil do continue
+		if p := pos_of(v, id); p >= g.lo && p <= g.hi do continue
+		append(&old, Old{id, t.seen})
+	}
+	slice.sort_by(old[:], proc(a, b: Old) -> bool {return a.seen < b.seen})
+	for o in old {
+		if g.thumb_bytes <= THUMB_BUDGET / 8 * 7 do break
+		_, t := delete_key(&g.thumbs, o.id)
+		drop_texture(v, &t.tex)
+	}
 }
 
 // ---- drawing ----
