@@ -2,6 +2,7 @@ package decode
 
 import "core:c"
 import "core:os"
+import "core:strings"
 
 foreign import tj "system:turbojpeg"
 
@@ -19,6 +20,7 @@ foreign tj {
 	tj3SetScalingFactor :: proc(h: rawptr, f: Scaling_Factor) -> c.int ---
 	tj3Decompress8 :: proc(h: rawptr, buf: [^]u8, size: c.size_t, dst: [^]u8, pitch: c.int, pf: c.int) -> c.int ---
 	tj3GetErrorCode :: proc(h: rawptr) -> c.int ---
+	tj3GetErrorStr :: proc(h: rawptr) -> cstring ---
 }
 
 @(private) TJINIT_DECOMPRESS :: 1
@@ -27,23 +29,31 @@ foreign tj {
 @(private) TJPF_RGBA :: 7
 @(private) TJERR_WARNING :: 0
 
-// Tightly packed RGBA8, sRGB. `src_w`/`src_h` are the dimensions before scaling.
-Image :: struct {
-	pixels:       []u8,
-	w, h:         int,
-	src_w, src_h: int,
-}
-
 Error :: enum {
 	None,
 	Read,
+	Empty,
 	Header,
 	Decode,
+	Gpu_Memory, // set by callers that decode into GPU buffers
 }
 
-image_destroy :: proc(img: ^Image) {
-	delete(img.pixels)
-	img^ = {}
+// A sentence for the user; the library's own message, if any, comes separately.
+error_message :: proc(e: Error) -> string {
+	switch e {
+	case .None:
+	case .Read:
+		return "Can't read the file"
+	case .Empty:
+		return "The file is empty"
+	case .Header:
+		return "Not a JPEG, or its header is damaged"
+	case .Decode:
+		return "The image data is damaged"
+	case .Gpu_Memory:
+		return "Not enough GPU memory for this image"
+	}
+	return ""
 }
 
 // A JPEG with its header parsed and the output size chosen, ready to decode
@@ -57,22 +67,33 @@ Jpeg :: struct {
 
 // Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side is still at
 // least `max_px`; `max_px` = 0 keeps full size. The output is not resampled
-// further; the GPU does the rest.
-jpeg_open :: proc(path: string, max_px: int) -> (j: Jpeg, err: Error) {
+// further; the GPU does the rest. On failure, `detail` holds the OS or
+// libjpeg message (allocated, may be empty).
+jpeg_open :: proc(path: string, max_px: int) -> (j: Jpeg, err: Error, detail: string) {
 	data, rerr := os.read_entire_file(path, context.allocator)
-	if rerr != nil do return {}, .Read
+	if rerr != nil do return {}, .Read, strings.clone(os.error_string(rerr))
+	if len(data) == 0 {
+		delete(data)
+		return {}, .Empty, ""
+	}
 
 	h := tj3Init(TJINIT_DECOMPRESS)
 	if h == nil {
 		delete(data)
-		return {}, .Decode
+		return {}, .Decode, ""
 	}
 	j = Jpeg{handle = h, data = data}
 	if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
+		detail = strings.clone_from_cstring(tj3GetErrorStr(h))
 		jpeg_close(&j)
-		return {}, .Header
+		return {}, .Header, detail
 	}
 	j.src_w, j.src_h = int(tj3Get(h, TJPARAM_JPEGWIDTH)), int(tj3Get(h, TJPARAM_JPEGHEIGHT))
+	if j.src_w <= 0 || j.src_h <= 0 {
+		// A start-of-image marker with no frame header after it.
+		jpeg_close(&j)
+		return {}, .Header, strings.clone("No image size in the header")
+	}
 
 	denom := 1
 	if max_px > 0 {
@@ -85,34 +106,23 @@ jpeg_open :: proc(path: string, max_px: int) -> (j: Jpeg, err: Error) {
 	}
 	tj3SetScalingFactor(h, {1, c.int(denom)})
 	j.w, j.h = (j.src_w + denom - 1) / denom, (j.src_h + denom - 1) / denom
-	return j, .None
+	return j, .None, ""
 }
 
-// Decodes RGBA8 into `dst`, which must hold at least w*h*4 bytes.
-jpeg_decode :: proc(j: ^Jpeg, dst: []u8) -> Error {
+// Decodes RGBA8 into `dst`, which must hold at least w*h*4 bytes. `detail`
+// is as for jpeg_open.
+jpeg_decode :: proc(j: ^Jpeg, dst: []u8) -> (err: Error, detail: string) {
 	assert(len(dst) >= j.w * j.h * 4)
 	// Warnings (e.g. truncated files) still produce a usable image.
 	if tj3Decompress8(j.handle, raw_data(j.data), c.size_t(len(j.data)), raw_data(dst), c.int(j.w * 4), TJPF_RGBA) != 0 &&
 	   tj3GetErrorCode(j.handle) != TJERR_WARNING {
-		return .Decode
+		return .Decode, strings.clone_from_cstring(tj3GetErrorStr(j.handle))
 	}
-	return .None
+	return .None, ""
 }
 
 jpeg_close :: proc(j: ^Jpeg) {
 	if j.handle != nil do tj3Destroy(j.handle)
 	delete(j.data)
 	j^ = {}
-}
-
-// Open, decode into a new heap buffer, close.
-jpeg_load :: proc(path: string, max_px: int) -> (img: Image, err: Error) {
-	j := jpeg_open(path, max_px) or_return
-	defer jpeg_close(&j)
-	pixels := make([]u8, j.w * j.h * 4)
-	if e := jpeg_decode(&j, pixels); e != .None {
-		delete(pixels)
-		return {}, e
-	}
-	return Image{pixels = pixels, w = j.w, h = j.h, src_w = j.src_w, src_h = j.src_h}, .None
 }

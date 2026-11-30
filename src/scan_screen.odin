@@ -3,7 +3,6 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:strings"
-import "core:unicode/utf8"
 import "library"
 import "ui"
 
@@ -13,17 +12,6 @@ import "ui"
 
 SCAN_SCREEN_DELAY :: 0.15 // seconds; quick scans go straight to the first image
 
-@(private = "file")
-FG :: ui.Color{0.92, 0.92, 0.92, 1}
-@(private = "file")
-DIM :: ui.Color{0.55, 0.55, 0.55, 1}
-@(private = "file")
-TRACK :: ui.Color{1, 1, 1, 0.08}
-@(private = "file")
-ACCENT :: ui.Color{0.45, 0.65, 1, 1}
-@(private = "file")
-WARN :: ui.Color{1, 0.7, 0.35, 1}
-
 // Lays out the screen into `t`; w, h are the window size in pixels and
 // scale is pixels per point.
 layout_scan_screen :: proc(t: ^ui.Text, p: library.Progress, w, h, scale: f32) {
@@ -32,71 +20,56 @@ layout_scan_screen :: proc(t: ^ui.Text, p: library.Progress, w, h, scale: f32) {
 	x, y := margin, margin
 	right := w - margin
 	inner := right - x
+	// Writes a line at y and moves y below it, plus `after` points.
+	line :: proc(t: ^ui.Text, x: f32, y: ^f32, s: string, size: f32, color: ui.Color, after, scale: f32) {
+		ui.text(t, x, y^, s, size, color)
+		y^ += ui.line_height(t, size) + pt(after, scale)
+	}
 
 	if p.done {
-		ui.text(t, x, y, "No JPEG images found", pt(22, scale), FG)
-		y += pt(40, scale)
-		ui.text(t, x, y, fmt.tprintf("Looked through %s folders and %s files in %s.",
-			thousands(p.dirs), thousands(p.files), seconds(p.seconds)), pt(14, scale), DIM)
-		y += pt(24, scale)
-		ui.text(t, x, y, "Press Q to quit.", pt(14, scale), DIM)
+		line(t, x, &y, "No JPEG images found", pt(28, scale), ui.FG, 14, scale)
+		line(t, x, &y, fmt.tprintf("Looked through %s folders and %s files in %s.",
+			thousands(p.dirs), thousands(p.files), seconds(p.seconds)), pt(16, scale), ui.DIM, 6, scale)
+		line(t, x, &y, "Press Q to quit.", pt(16, scale), ui.DIM, 0, scale)
 		return
 	}
 
-	title := "Sorting" if p.sorting else "Scanning"
-	ui.text(t, x, y, title, pt(22, scale), FG)
-	ui.text(t, right, y + pt(6, scale), seconds(p.seconds), pt(14, scale), DIM, .Right)
-	y += pt(38, scale)
+	title := pt(28, scale)
+	ui.text(t, right, y + (ui.line_height(t, title) - ui.line_height(t, pt(16, scale))) / 2,
+		seconds(p.seconds), pt(16, scale), ui.DIM, .Right)
+	line(t, x, &y, "Sorting" if p.sorting else "Scanning", title, ui.FG, 12, scale)
 
 	// Indeterminate bar: a segment sweeping back and forth.
 	bar_h := pt(3, scale)
-	ui.rect(t, x, y, right, y + bar_h, TRACK)
+	ui.rect(t, x, y, right, y + bar_h, ui.TRACK)
 	seg := inner * 0.25
 	phase := f32(p.seconds * 0.8)
 	f := phase - math.floor(phase)
 	f = f * 2 if f < 0.5 else 2 - f * 2
 	f = f * f * (3 - 2 * f)
 	sx := x + (inner - seg) * f
-	ui.rect(t, sx, y, sx + seg, y + bar_h, ACCENT)
-	y += pt(22, scale)
+	ui.rect(t, sx, y, sx + seg, y + bar_h, ui.ACCENT)
+	y += bar_h + pt(18, scale)
 
-	ui.text(t, x, y, fmt.tprintf("%s images  ·  %s folders  ·  %s files",
-		thousands(p.images), thousands(p.dirs), thousands(p.files)), pt(14, scale), FG)
-	y += pt(24, scale)
+	line(t, x, &y, fmt.tprintf("%s images  ·  %s folders  ·  %s files",
+		thousands(p.images), thousands(p.dirs), thousands(p.files)), pt(17, scale), ui.FG, 6, scale)
 	if p.errors > 0 {
-		ui.text(t, x, y, fmt.tprintf("%s folders could not be read", thousands(p.errors)), pt(13, scale), WARN)
-		y += pt(22, scale)
+		line(t, x, &y, fmt.tprintf("%s %s could not be read", thousands(p.errors), "folder" if p.errors == 1 else "folders"), pt(15, scale), ui.WARN, 6, scale)
 	}
-	size := pt(13, scale)
-	ui.text(t, x, y, fit_left(t, p.current, size, inner), size, DIM)
-	y += pt(40, scale)
+	size := pt(15, scale)
+	line(t, x, &y, ui.fit_left(t, p.current, size, inner), size, ui.DIM, 28, scale)
 
 	if p.nrecent == 0 do return
-	ui.text(t, x, y, "Folders with images", pt(12, scale), DIM)
-	y += pt(24, scale)
-	row := pt(22, scale)
+	line(t, x, &y, "Folders with images", pt(14, scale), ui.DIM, 8, scale)
+	row := ui.line_height(t, size) + pt(6, scale)
 	count_w := ui.width(t, "0000000", size)
 	gap := pt(16, scale)
 	for i := p.nrecent - 1; i >= 0 && y + row <= h - margin; i -= 1 {
 		r := p.recent[i]
-		ui.text(t, x + count_w, y, thousands(r.images), size, FG, .Right)
-		ui.text(t, x + count_w + gap, y, fit_left(t, r.path, size, inner - count_w - gap), size, DIM)
+		ui.text(t, x + count_w, y, thousands(r.images), size, ui.FG, .Right)
+		ui.text(t, x + count_w + gap, y, ui.fit_left(t, r.path, size, inner - count_w - gap), size, ui.DIM)
 		y += row
 	}
-}
-
-// Drops leading characters until the rest, after an ellipsis, fits.
-@(private = "file")
-fit_left :: proc(t: ^ui.Text, s: string, size, max_w: f32) -> string {
-	if ui.width(t, s, size) <= max_w do return s
-	rest := s
-	for len(rest) > 0 {
-		_, n := utf8.decode_rune_in_string(rest)
-		rest = rest[n:]
-		out := strings.concatenate({"…", rest}, context.temp_allocator)
-		if ui.width(t, out, size) <= max_w do return out
-	}
-	return ""
 }
 
 thousands :: proc(n: int) -> string {

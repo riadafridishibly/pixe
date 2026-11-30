@@ -16,6 +16,7 @@ import SDL "vendor:sdl3"
 Decode_Result :: struct {
 	id:            int, // library entry id
 	err:           decode.Error,
+	detail:        string, // library message for err, owned
 	w, h:          int,
 	src_w, src_h:  int,
 	staging:       gfx.Staging, // set when the loader has a device
@@ -25,6 +26,13 @@ Decode_Result :: struct {
 }
 
 result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
+	release_pixels(l, r)
+	delete(r.detail)
+	r.detail = ""
+}
+
+@(private = "file")
+release_pixels :: proc(l: ^Loader, r: ^Decode_Result) {
 	if r.staging.buf != nil do gfx.staging_release(l.device, &r.staging)
 	delete(r.pixels)
 	r.pixels = nil
@@ -132,11 +140,9 @@ is_stale :: proc(l: ^Loader, pos: int) -> bool {
 @(private = "file")
 decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.id = job.id
-	j, err := decode.jpeg_open(job.path, job.max_px)
-	if err != .None {
-		res.err = err
-		return
-	}
+	j: decode.Jpeg
+	j, res.err, res.detail = decode.jpeg_open(job.path, job.max_px)
+	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 
@@ -145,15 +151,15 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 		ok: bool
 		res.staging, dst, ok = gfx.staging_create(l.device, j.w, j.h)
 		if !ok {
-			res.err = .Decode
+			res.err = .Gpu_Memory
 			return
 		}
 	} else {
 		res.pixels = make([]u8, j.w * j.h * 4)
 		dst = res.pixels
 	}
-	res.err = decode.jpeg_decode(&j, dst)
+	res.err, res.detail = decode.jpeg_decode(&j, dst)
 	if l.device != nil do gfx.staging_unmap(l.device, res.staging)
-	if res.err != .None do result_destroy(l, &res)
+	if res.err != .None do release_pixels(l, &res)
 	return
 }
