@@ -438,8 +438,11 @@ move_page :: proc(v: ^Viewer, dir: int) {
 // Returns false to quit.
 grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
 	if key == .Q do return false
-	// In the folder view, Esc goes up a folder and quits at the top.
-	if key == .ESCAPE && !(browsing(v) && browse_up(v)) do return false
+	// Esc goes back, never quits: up a folder in the folder view.
+	if key == .ESCAPE {
+		if browsing(v) do browse_up(v)
+		return true
+	}
 	// Nothing to move through while the scan runs or when it found nothing.
 	if v.scanning || v.n == 0 do return true
 	if v.grid.dirty do grid_relayout(v)

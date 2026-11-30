@@ -69,6 +69,7 @@ pixe [options] <dir | image.jpg | images...>
 pixe ~/Pictures/trip            # browse a folder in the grid
 pixe photo.jpg                  # open one image; its folder loads behind it
 pixe --folders ~/Pictures       # group the grid by folder, with a header per folder
+pixe --folder-view ~/Pictures   # browse one folder at a time, subfolders as tiles
 ```
 
 The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped, and symlinks to folders are not followed.
@@ -80,6 +81,7 @@ The window opens right away and shows progress while folders are read. Folders a
 | `--no-recursive` | Read only the top level of each folder |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |
+| `--folder-view` | Start in the folder view (`b` in the grid) |
 | `--full-path` | Start folder paths at the root, not at the opened folder |
 | `--strip-gap=PTS` | Gap between images while swiping (default 20) |
 | `--stats` | Print scan, decode and frame timing to stderr |
@@ -110,7 +112,10 @@ Image sizes and thumbnails are cached on disk between launches:
 | Scroll, two-finger swipe | Scroll, with momentum |
 | `+` / `-` / `0`, pinch | Larger / smaller / default thumbnails |
 | `Shift` + `F` | Folder headers on / off |
-| `Esc` / `q` | Quit |
+| `b` | Folder view on / off: one folder at a time, its subfolders as tiles, a clickable path on top |
+| `Enter`, `Cmd` + `↓`, double-click | Folder view: open the selected folder or image |
+| `Esc`, `Backspace`, `Cmd` + `↑`, click a path segment | Folder view: up a folder (`Esc` does nothing outside it) |
+| `q` | Quit |
 
 ### Image
 
@@ -130,7 +135,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `Space` / `Backspace` | Next / previous image |
 | `Cmd` + `C` / `Cmd` + `Option` + `C` | Copy the image (decoded at full size, upright, with its color profile) / copy its path. Also buttons in the info drawer |
 | `i`, click (i) | Info drawer: file name, folder, size, date, type, color, and from the EXIF the camera, lens, exposure, date taken and location (open it in Google Maps, or copy the link). `Esc` closes it |
-| `Enter`, `Esc` / `q`, click Library | Back to the grid. `Esc` / `q` quit when there is no grid yet: while folders are still being read, or when only one image was opened |
+| `Enter`, `Esc` / `q`, click Library | Back to the grid. `q` quits when there is no grid yet: while folders are still being read, or when only one image was opened. `Esc` never quits |
 
 The buttons show when the mouse moves and fade after it rests for two seconds.
 

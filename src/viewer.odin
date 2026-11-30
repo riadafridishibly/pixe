@@ -381,11 +381,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
-		case .ESCAPE, .Q:
-			if ev.key.scancode == .ESCAPE && v.chrome.info_open {
-				chrome_toggle_info(v)
-				break
-			}
+		case .ESCAPE:
+			// Back, never quit: the drawer closes first, then the grid.
+			if v.chrome.info_open do chrome_toggle_info(v)
+			else if can_show_grid(v) do enter_grid(v)
+		case .Q:
 			if !can_show_grid(v) do return false
 			enter_grid(v)
 		case .RETURN, .KP_ENTER:
