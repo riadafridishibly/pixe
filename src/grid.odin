@@ -238,19 +238,19 @@ grid_relayout :: proc(v: ^Viewer) {
 	if browsing(v) {
 		// The folder tiles, then the folder's own photos on rows of their own.
 		b := &g.browse
-		if len(b.folders) > 0 do append(&f.sections, feed.Section{0, len(b.folders)})
-		if b.count > 0 do append(&f.sections, feed.Section{len(b.folders), b.count})
+		if len(b.folders) > 0 do append(&f.sections, feed.Section{first = 0, count = len(b.folders), footer = TILE_CAPTION})
+		if b.count > 0 do append(&f.sections, feed.Section{first = len(b.folders), count = b.count})
 	} else if g.folders && v.list != nil {
 		start := 0
 		for p in 1 ..< v.n {
 			if v.list.entries[id_at(v, p)].dir != v.list.entries[id_at(v, p - 1)].dir {
-				append(&f.sections, feed.Section{start, p - start})
+				append(&f.sections, feed.Section{first = start, count = p - start})
 				start = p
 			}
 		}
-		if v.n > 0 do append(&f.sections, feed.Section{start, v.n - start})
+		if v.n > 0 do append(&f.sections, feed.Section{first = start, count = v.n - start})
 	} else {
-		append(&f.sections, feed.Section{0, v.n})
+		append(&f.sections, feed.Section{first = 0, count = v.n})
 	}
 	t0 := time.tick_now()
 	aspects := make([]f32, n, context.temp_allocator)
@@ -677,19 +677,27 @@ render_grid :: proc(v: ^Viewer) {
 		for c in row.first ..< row.first + row.count {
 			x0, x1 := px(f.cell_x[c], scale), px(f.cell_x[c] + f.cell_w[c], scale)
 			id := cell_id(v, c)
+			folder := cell_pos(v, c) < 0
+			// A folder tile's cover sits between the edges of its stack and
+			// its caption.
+			top, bottom := y0, y1
+			if folder {
+				top = folder_stack(v, x0, y0, x1, scale)
+				bottom = y1 - px(TILE_CAPTION, scale)
+			}
 			t, ok := g.thumbs[id]
 			if ok && t.tex.handle != nil {
-				rect := gfx.Rect{(x0 + x1) / v.pix_w - 1, 1 - (y0 + y1) / v.pix_h, (x1 - x0) / v.pix_w, (y1 - y0) / v.pix_h}
-				append(&draws, Thumb_Draw{t.tex, rect, crop_uv(t, (x1 - x0) / (y1 - y0)), t.transform})
+				rect := gfx.Rect{(x0 + x1) / v.pix_w - 1, 1 - (top + bottom) / v.pix_h, (x1 - x0) / v.pix_w, (bottom - top) / v.pix_h}
+				append(&draws, Thumb_Draw{t.tex, rect, crop_uv(t, (x1 - x0) / (bottom - top)), t.transform})
 			} else {
-				ui.rect(&v.text, x0, y0, x1, y1, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)
+				ui.rect(&v.text, x0, top, x1, bottom, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)
 			}
-			if pos := cell_pos(v, c); pos < 0 {
-				folder_band(v, g.browse.folders[c], x0, y0, x1, y1, scale)
+			if folder {
+				folder_caption(v, g.browse.folders[c], x0, bottom, x1, y1, scale)
 			} else if library.has_raw(v.list, id) {
 				raw_badge(v, x0, y0, x1, y1, scale)
 			}
-			if c == cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
+			if c == cur do ring(v, x0, top, x1, y1, px(SELECTION_RING, scale))
 		}
 	}
 	if browsing(v) do layout_bar(v)

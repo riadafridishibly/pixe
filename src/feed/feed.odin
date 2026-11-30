@@ -21,6 +21,7 @@ Params :: struct {
 
 Section :: struct {
 	first, count: int,
+	footer:       f32, // fixed height added below each cell of its rows, for a caption
 }
 
 Block_Kind :: enum u8 {
@@ -122,6 +123,7 @@ layout :: proc(f: ^Feed, p: Params, aspects: []f32) {
 				f.cell_x[i], f.cell_w[i], f.row_of[i] = x, w, i32(ri)
 				x += w + p.gap
 			}
+			h += s.footer
 			append(&f.rows, Row{start, k - start, si, y, h})
 			append(&f.blocks, Block{.Row, ri, y, h})
 			y += h + p.gap

@@ -8,10 +8,11 @@
 #   e111 map-pin
 #   e09e copy
 #   e06c check
+#   e0d7 folder
 set -euo pipefail
 cd "$(dirname "$0")"
 version=1.84.0
-codepoints=U+E0F5,U+E06E,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C
+codepoints=U+E0F5,U+E06E,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C,U+E0D7
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -sSfL -o "$tmp/lucide.ttf" "https://unpkg.com/lucide-static@$version/font/lucide.ttf"

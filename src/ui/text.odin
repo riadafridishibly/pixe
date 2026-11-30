@@ -39,6 +39,7 @@ Icon :: enum rune {
 	Map_Pin      = 0xe111,
 	Copy         = 0xe09e,
 	Check        = 0xe06c,
+	Folder       = 0xe0d7,
 }
 
 @(private = "file")

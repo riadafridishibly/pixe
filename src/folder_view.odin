@@ -28,10 +28,15 @@ BAR_BUTTON :: 28 // height of the up button and the path segments
 BAR_BG :: clay.Color{0.08, 0.08, 0.08, 0.92}
 BAR_HOVER :: clay.Color{1, 1, 1, 0.1}
 BAR_SEPARATOR :: "›"
-TILE_BAND :: 38 // the label band at the bottom of a folder tile
-TILE_NAME :: 13
+TILE_CAPTION :: 50 // below a folder tile's cover: its name and photo count
+TILE_CAPTION_PAD :: 10
+TILE_NAME :: 14
 TILE_COUNT :: 12
-TILE_BAND_BG :: ui.Color{0, 0, 0, 0.62}
+TILE_CAPTION_BG :: ui.Color{0.15, 0.15, 0.16, 1}
+TILE_STACK :: 5 // height of each edge peeking out above a folder tile's cover, gap included
+TILE_STACK_GAP :: 1.5
+TILE_STACK_INSET :: 8 // how much narrower each edge is than the one in front
+TILE_STACK_COLORS :: [2]ui.Color{{0.4, 0.4, 0.42, 1}, {0.26, 0.26, 0.28, 1}} // front, back
 ALL_FOLDERS :: "All folders" // the top level when several folders were opened
 
 // What the pointer is over in the bar, besides a path segment's index.
@@ -489,28 +494,47 @@ layout_bar :: proc(v: ^Viewer) {
 	}
 }
 
-// The label band over the bottom of a folder tile: its name and photo count.
-folder_band :: proc(v: ^Viewer, f: Folder, x0, y0, x1, y1, scale: f32) {
+// Two edges peeking out above a folder tile's cover, each narrower and
+// fainter than the one in front, so the tile reads as a stack of photos.
+// Returns the cover's top.
+folder_stack :: proc(v: ^Viewer, x0, y0, x1, scale: f32) -> f32 {
 	t := &v.text
 	pt :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
-	band := min(pt(TILE_BAND, scale), (y1 - y0) / 2)
-	ui.rect(t, x0, y1 - band, x1, y1, TILE_BAND_BG)
-	pad := pt(8, scale)
+	step, inset := pt(TILE_STACK, scale), pt(TILE_STACK_INSET, scale)
+	gap := max(1, pt(TILE_STACK_GAP, scale))
+	r := pt(3, scale)
+	colors := TILE_STACK_COLORS
+	for i in 0 ..< 2 {
+		// The back edge is at the top.
+		bottom := y0 + f32(2 - i) * step - gap
+		in_x := f32(i + 1) * inset
+		ui.round_rect(t, x0 + in_x, bottom - step + gap, x1 - in_x, bottom, colors[i], {radii = {r, r, 0, 0}})
+	}
+	return y0 + 2 * step
+}
+
+// The caption under a folder tile's cover, y0 ..< y1: the folder icon and
+// name, and the photo count under them.
+folder_caption :: proc(v: ^Viewer, f: Folder, x0, y0, x1, y1, scale: f32) {
+	t := &v.text
+	pt :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
+	ui.rect(t, x0, y0, x1, y1, TILE_CAPTION_BG)
+	pad := pt(TILE_CAPTION_PAD, scale)
 	name_size, count_size := pt(TILE_NAME, scale), pt(TILE_COUNT, scale)
 	room := x1 - x0 - 2 * pad
 	if room <= 0 do return
-	name_base := y1 - band + pad + ui.cap_height(t, name_size, .Semibold)
+	name_base := y0 + pad + ui.cap_height(t, name_size, .Semibold)
+	count_base := y1 - pad
 	x := x0 + pad
 	name := f.name
+	icon := ui.Icon.Folder
 	if name == HOME_CRUMB {
-		x += ui.icon(t, x, name_base - ui.cap_height(t, name_size, .Semibold) / 2, .Home, name_size, ui.FG) + pt(4, scale)
+		icon = .Home
 		name = v.grid.home_name
 	}
+	x += ui.icon(t, x, name_base - ui.cap_height(t, name_size, .Semibold) / 2, icon, name_size, ui.DIM) + pt(6, scale)
 	name = ui.fit_right(t, name, name_size, room - (x - x0 - pad), .Semibold)
 	ui.text(t, x, name_base - ui.ascender(t, name_size, .Semibold), name, name_size, ui.FG, font = .Semibold)
 	count := fmt.tprintf("%d photo%s", f.count, "" if f.count == 1 else "s")
-	count_base := y1 - pad
-	if count_base - ui.cap_height(t, count_size, .Regular) > name_base + pt(3, scale) {
-		ui.text(t, x0 + pad, count_base - ui.ascender(t, count_size, .Regular), count, count_size, ui.DIM, font = .Regular)
-	}
+	ui.text(t, x0 + pad, count_base - ui.ascender(t, count_size, .Regular), count, count_size, ui.DIM, font = .Regular)
 }
