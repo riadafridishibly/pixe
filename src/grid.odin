@@ -43,6 +43,7 @@ THUMB_BUDGET :: 512 << 20 // bytes of all thumbnail textures; the wanted range i
 THUMB_BUDGET_IMAGE :: 128 << 20 // the same while an image is open, besides the rows on screen
 UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
 THUMB_COST_IMAGE :: 4
+HEADER_BATCH :: 250 * time.Millisecond // header results away from the view wait this long, so they go in together
 
 Mode :: enum u8 {
 	Image,
@@ -74,6 +75,8 @@ Grid :: struct {
 	desired_x:   f32, // kept across up/down moves, like a text editor's column
 	has_desired: bool,
 	aspects:     [dynamic]f32, // by entry id; 0 = not known yet
+	headers:     [dynamic]Header_Result, // from the header pass, not applied yet
+	headers_at:  time.Tick, // when they were last applied
 	thumbs:      map[int]Thumb, // by entry id
 	thumb_bytes: int, // GPU memory of all textures in thumbs
 	tick:        u64, // bumped each time the wanted range moves
@@ -101,6 +104,7 @@ grid_destroy :: proc(v: ^Viewer) {
 	delete(g.requested)
 	delete(g.logged)
 	delete(g.aspects)
+	delete(g.headers)
 	feed.destroy(&g.feed)
 	roots_destroy(v)
 }
@@ -115,11 +119,30 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 	}
 }
 
-// Takes the aspects the header pass has read since the last frame.
+// Takes the aspects the header pass has read. Each change rebuilds the whole
+// layout, so results away from the view are held and applied together every
+// HEADER_BATCH, while ones near the view go in at once. A decode's aspect is
+// never overwritten.
 apply_headers :: proc(v: ^Viewer) {
-	got := make([dynamic]Header_Result, context.temp_allocator)
-	headers_drain(&v.headers, &got)
-	for r in got do set_aspect(v, r.id, r.aspect)
+	g := &v.grid
+	headers_drain(&v.headers, &g.headers)
+	if len(g.headers) == 0 do return
+	now := v.mode != .Grid || time.tick_since(g.headers_at) >= HEADER_BATCH
+	if !now {
+		// The wanted thumbnail range, widened by its own size.
+		span := g.hi - g.lo + 1
+		for r in g.headers {
+			p := pos_of(v, r.id)
+			if span > 0 && p >= g.lo - span && p <= g.hi + span {
+				now = true
+				break
+			}
+		}
+	}
+	if !now do return
+	for r in g.headers do if known_aspect(v, r.id) == 0 do set_aspect(v, r.id, r.aspect)
+	clear(&g.headers)
+	g.headers_at = time.tick_now()
 }
 
 known_aspect :: proc(v: ^Viewer, id: int) -> f32 {

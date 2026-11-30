@@ -10,8 +10,9 @@ Header :: struct {
 // Reads a JPEG's size and EXIF orientation from its markers without
 // decoding: it walks the segments from the start of the file, reading into
 // `buf` (scratch space; 16 KB keeps it to one read for most files), and stops
-// at the frame header. Returns false if the file can't be read or has no
-// frame header before the image data.
+// at the frame header, or at the image data if no Exif block came before the
+// frame header (jpeg_orientation looks that far too). Returns false if the
+// file can't be read or has no frame header before the image data.
 jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 	f, err := os.open(path)
 	if err != nil do return
@@ -46,7 +47,7 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 		if size < 2 do return
 		// SOF0-15, except DHT (C4), JPG (C8) and DAC (CC).
 		sof := marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
-		if sof || marker == 0xE1 && !exif {
+		if sof && !ok || marker == 0xE1 && !exif {
 			// The orientation sits near the start of the Exif block, so a
 			// block larger than buf is read only as far as fits.
 			if i + 2 + size > n && i > 0 {
@@ -61,11 +62,12 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool) {
 				if len(seg) < 5 do return
 				hdr.h = int(seg[1]) << 8 | int(seg[2])
 				hdr.w = int(seg[3]) << 8 | int(seg[4])
-				return hdr, hdr.w > 0 && hdr.h > 0
-			}
-			if len(seg) >= 6 && string(seg[:6]) == "Exif\x00\x00" {
+				ok = hdr.w > 0 && hdr.h > 0
+				if !ok || exif do return
+			} else if len(seg) >= 6 && string(seg[:6]) == "Exif\x00\x00" {
 				hdr.orientation = tiff_orientation(seg[6:])
 				exif = true
+				if ok do return
 			}
 		}
 		i += 2 + size

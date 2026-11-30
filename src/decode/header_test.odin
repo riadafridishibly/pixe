@@ -13,9 +13,10 @@ segment :: proc(out: ^[dynamic]u8, marker: u8, payload: []u8) {
 	append(out, ..payload)
 }
 
-// SOI, optional padding segment, Exif with `orientation`, SOF0, SOS.
+// SOI, optional padding segment, Exif with `orientation`, SOF0, SOS; or the
+// Exif block after SOF0 with `exif_last`.
 @(private = "file")
-make_jpeg :: proc(w, h, orientation: int, padding: int) -> [dynamic]u8 {
+make_jpeg :: proc(w, h, orientation: int, padding: int, exif_last := false) -> [dynamic]u8 {
 	out: [dynamic]u8
 	append(&out, 0xFF, 0xD8)
 	if padding > 0 {
@@ -30,9 +31,10 @@ make_jpeg :: proc(w, h, orientation: int, padding: int) -> [dynamic]u8 {
 		0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, u8(orientation), 0, 0,
 		0, 0, 0, 0,
 	}
-	segment(&out, 0xE1, exif[:])
 	sof := [?]u8{8, u8(h >> 8), u8(h), u8(w >> 8), u8(w), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1}
+	if !exif_last do segment(&out, 0xE1, exif[:])
 	segment(&out, 0xC0, sof[:])
+	if exif_last do segment(&out, 0xE1, exif[:])
 	segment(&out, 0xDA, {1, 1, 0, 0, 63, 0})
 	return out
 }
@@ -76,6 +78,18 @@ header_exif_larger_than_buffer :: proc(t: ^testing.T) {
 	hdr, ok := read_header(t, "small-buf", data[:], 34)
 	testing.expect(t, ok)
 	testing.expect_value(t, hdr, Header{100, 200, 3})
+}
+
+// Not where the standard puts it, but the decoder finds it there, so the
+// header pass must too or the two would disagree on the aspect.
+@(test)
+header_exif_after_frame_header :: proc(t: ^testing.T) {
+	data := make_jpeg(4000, 3000, 6, 0, exif_last = true)
+	defer delete(data)
+	hdr, ok := read_header(t, "exif-last", data[:], 16 << 10)
+	testing.expect(t, ok)
+	testing.expect_value(t, hdr, Header{4000, 3000, 6})
+	testing.expect_value(t, jpeg_orientation(data[:]), 6)
 }
 
 @(test)
