@@ -1,8 +1,10 @@
 package main
 
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "color"
 import "decode"
 import "gfx"
 import SDL "vendor:sdl3"
@@ -20,7 +22,7 @@ Decode_Result :: struct {
 	w, h:          int,
 	src_w, src_h:  int,
 	orientation:   int, // EXIF, 1-8
-	icc:           []u8, // embedded ICC profile, owned; nil if there is none
+	transform:     ^color.Transform, // from the embedded profile; nil: draw as sRGB
 	warning:       string, // owned; a problem that didn't stop the decode
 	full:          bool, // a full-size request (max_px 0), not a display-size one
 	staging:       gfx.Staging, // set when the loader has a device
@@ -33,8 +35,6 @@ result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
 	release_pixels(l, r)
 	delete(r.detail)
 	r.detail = ""
-	delete(r.icc)
-	r.icc = nil
 	delete(r.warning)
 	r.warning = ""
 }
@@ -156,8 +156,10 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
-	res.icc, j.icc = j.icc, nil
 	res.warning, j.warning = j.warning, ""
+	status: color.Status
+	res.transform, status = color.lookup(j.icc)
+	if msg := color.warning(status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
 
 	dst: []u8
 	if l.device != nil {

@@ -8,6 +8,7 @@ import "core:time"
 import "core:math"
 import "core:path/filepath"
 import "anim"
+import "color"
 import "decode"
 import "gfx"
 import "library"
@@ -40,6 +41,7 @@ Slot :: struct {
 	full:         Full_State,
 	aspect:       f32, // upright, after EXIF orientation
 	orientation:  int,
+	transform:    ^color.Transform, // from the embedded profile; nil: sRGB
 	src_w, src_h: int, // as stored
 	err:          decode.Error,
 	detail:       string, // owned
@@ -488,7 +490,7 @@ process_results :: proc(v: ^Viewer) {
 			v.dirty = true
 			continue
 		}
-		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, src_w = r.src_w, src_h = r.src_h}
+		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h}
 		uploaded += 1
 		if r.id == id_at(v, v.cur) do request_full_size(v) // zoomed in before it arrived
 		v.dirty = true
@@ -844,7 +846,7 @@ draw_image :: proc(v: ^Viewer, d: Draw) {
 	s, ok := v.slots[id_at(v, d.pos)]
 	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
-	gfx.draw_quad(&v.r, s.full_tex if s.full_tex.handle != nil else s.tex, rect, d.opacity, uv)
+	gfx.draw_quad(&v.r, s.full_tex if s.full_tex.handle != nil else s.tex, rect, d.opacity, uv, s.transform)
 }
 
 // A card in place of an image that couldn't be shown: what went wrong, the

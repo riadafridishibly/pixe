@@ -3,6 +3,7 @@ package gfx
 import "core:log"
 import "core:math/bits"
 import SDL "vendor:sdl3"
+import "../color"
 
 // Metal only for now. SPIR-V (Vulkan) and DXIL (D3D12) come later, compiled
 // offline from the same shader source.
@@ -12,6 +13,9 @@ Renderer :: struct {
 	device:   ^SDL.GPUDevice,
 	window:   ^SDL.Window,
 	pipeline: ^SDL.GPUGraphicsPipeline,
+	// Same quad, converting from an embedded color profile (fs_color).
+	pipeline_color: ^SDL.GPUGraphicsPipeline,
+	bound:    ^SDL.GPUGraphicsPipeline, // in the current pass
 	sampler:  ^SDL.GPUSampler,
 	cmd:      ^SDL.GPUCommandBuffer,
 	pass:     ^SDL.GPURenderPass,
@@ -101,12 +105,22 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 		num_samplers        = 1,
 		num_uniform_buffers = 1,
 	})
-	if vs == nil || fs == nil {
+	fs_color := SDL.CreateGPUShader(r.device, {
+		code_size           = len(QUAD_MSL),
+		code                = raw_data(QUAD_MSL),
+		entrypoint          = "fs_color",
+		format              = {.MSL},
+		stage               = .FRAGMENT,
+		num_samplers        = 1,
+		num_uniform_buffers = 2,
+	})
+	if vs == nil || fs == nil || fs_color == nil {
 		log.errorf("CreateGPUShader: %s", SDL.GetError())
 		return false
 	}
 	defer SDL.ReleaseGPUShader(r.device, vs)
 	defer SDL.ReleaseGPUShader(r.device, fs)
+	defer SDL.ReleaseGPUShader(r.device, fs_color)
 
 	targets := []SDL.GPUColorTargetDescription {
 		{
@@ -128,7 +142,13 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 		primitive_type = .TRIANGLESTRIP,
 		target_info = {color_target_descriptions = raw_data(targets), num_color_targets = 1},
 	})
-	if r.pipeline == nil {
+	r.pipeline_color = SDL.CreateGPUGraphicsPipeline(r.device, {
+		vertex_shader = vs,
+		fragment_shader = fs_color,
+		primitive_type = .TRIANGLESTRIP,
+		target_info = {color_target_descriptions = raw_data(targets), num_color_targets = 1},
+	})
+	if r.pipeline == nil || r.pipeline_color == nil {
 		log.errorf("CreateGPUGraphicsPipeline: %s", SDL.GetError())
 		return false
 	}
@@ -149,6 +169,7 @@ destroy :: proc(r: ^Renderer) {
 	_ = SDL.WaitForGPUIdle(r.device)
 	SDL.ReleaseGPUSampler(r.device, r.sampler)
 	SDL.ReleaseGPUGraphicsPipeline(r.device, r.pipeline)
+	SDL.ReleaseGPUGraphicsPipeline(r.device, r.pipeline_color)
 	SDL.ReleaseWindowFromGPUDevice(r.device, r.window)
 	SDL.DestroyGPUDevice(r.device)
 }
@@ -269,18 +290,27 @@ frame_begin :: proc(r: ^Renderer, clear: [4]f32) -> bool {
 	}
 	r.pass = SDL.BeginGPURenderPass(r.cmd, &target, 1, nil)
 	SDL.BindGPUGraphicsPipeline(r.pass, r.pipeline)
+	r.bound = r.pipeline
 	return true
 }
 
-draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1, uv := UV_FULL) {
-	draw_quad_uv(r, tex, rect, uv, {1, 1, 1, opacity})
+// `xf` converts the texture from its embedded color profile; nil draws the
+// pixels as they are (sRGB).
+draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1, uv := UV_FULL, xf: ^color.Transform = nil) {
+	draw_quad_uv(r, tex, rect, uv, {1, 1, 1, opacity}, xf)
 }
 
-draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: UV_Basis, tint: [4]f32) {
+draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: UV_Basis, tint: [4]f32, xf: ^color.Transform = nil) {
+	want := r.pipeline_color if xf != nil else r.pipeline
+	if r.bound != want {
+		SDL.BindGPUGraphicsPipeline(r.pass, want)
+		r.bound = want
+	}
 	u := [3][4]f32{rect, {uv.origin.x, uv.origin.y, uv.axis_x.x, uv.axis_x.y}, {uv.axis_y.x, uv.axis_y.y, 0, 0}}
 	tint := tint
 	SDL.PushGPUVertexUniformData(r.cmd, 0, &u, size_of(u))
 	SDL.PushGPUFragmentUniformData(r.cmd, 0, &tint, size_of(tint))
+	if xf != nil do SDL.PushGPUFragmentUniformData(r.cmd, 1, xf, size_of(color.Transform))
 	binding := SDL.GPUTextureSamplerBinding{texture = tex.handle, sampler = r.sampler}
 	SDL.BindGPUFragmentSamplers(r.pass, 0, &binding, 1)
 	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)
@@ -291,4 +321,5 @@ frame_end :: proc(r: ^Renderer) {
 	_ = SDL.SubmitGPUCommandBuffer(r.cmd)
 	r.pass = nil
 	r.cmd = nil
+	r.bound = nil
 }

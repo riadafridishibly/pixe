@@ -4,8 +4,10 @@
 #   ./build.sh            release build -> build/pixe
 #   ./build.sh debug      debug build with SDL_GPU validation
 #   ./build.sh run ARGS   release build, then run it
+#   ./build.sh test       run the package tests
 #
-# Needs odin, SDL3 and libjpeg-turbo. On macOS: brew install odin sdl3 jpeg-turbo
+# Needs odin, SDL3, libjpeg-turbo and lcms2. On macOS:
+#   brew install odin sdl3 jpeg-turbo little-cms2
 # Set PIXE_PREFIX to use libraries from another prefix (e.g. a local build on Linux).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,12 +23,18 @@ fi
 flags=(-vet -strict-style)
 [[ -n $prefix ]] && flags+=("-extra-linker-flags:-L$prefix/lib -Wl,-rpath,$prefix/lib")
 case $mode in
-	debug) flags+=(-debug -o:none) ;;
+	debug | test) flags+=(-debug -o:none) ;;
 	release | run) flags+=(-o:speed) ;;
 	*) echo "unknown mode $mode" >&2; exit 2 ;;
 esac
 
 mkdir -p build
+if [[ $mode == test ]]; then
+	for pkg in src/color; do
+		odin test "$pkg" "${flags[@]}" -out:build/test-"$(basename "$pkg")"
+	done
+	exit
+fi
 odin build src -out:build/pixe "${flags[@]}"
 
 if [[ $mode == run ]]; then
