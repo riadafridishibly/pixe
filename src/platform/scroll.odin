@@ -12,11 +12,20 @@ Scroll_Phase :: enum u8 {
 	Cancelled,
 }
 
+Modifier :: enum u8 {
+	Shift,
+	Ctrl,
+	Alt,
+	Cmd, // Command on macOS, the Windows/Super key elsewhere
+}
+
 Scroll_Event :: struct {
 	dx, dy:   f32, // points; positive dx means content moves right
 	phase:    Scroll_Phase,
 	momentum: Scroll_Phase, // OS-generated momentum after the fingers lift
 	precise:  bool, // trackpad or Magic Mouse rather than a notched wheel
+	mods:     bit_set[Modifier; u8], // held when the event happened
+	inverted: bool, // dx, dy follow content ("natural" scrolling) rather than the device
 	time:     f64, // seconds, monotonic
 }
 
@@ -33,6 +42,17 @@ scroll_push :: proc "contextless" (ev: Scroll_Event) {
 		scroll_queue[scroll_count] = ev
 		scroll_count += 1
 	}
+}
+
+@(private)
+smart_zooms: int
+
+// Smart zoom gestures (two-finger double-tap) since the last call. Main
+// thread only, like scroll_drain.
+smart_zoom_drain :: proc() -> int {
+	n := smart_zooms
+	smart_zooms = 0
+	return n
 }
 
 // Events gathered since the last call. Only touched on the main thread:

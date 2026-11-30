@@ -31,7 +31,8 @@ The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `So
 
 - [x] **Phase 0, spike** (#29): SDL3 window, Metal quad renderer with mipmaps, turbojpeg decode on a worker pool straight into GPU staging buffers, and the momentum swipe strip ported from the Swift app. macOS trackpad scroll phases come from an NSEvent monitor because SDL3 drops them.
 - [x] **Library scan**: the window opens right away and shows live progress while folders are walked recursively on four threads (`readdir` file types, no per-file `stat`). Paths are kept as a folder table plus file names. A single image argument opens immediately while its folder is read.
-- [ ] Phase 1, viewer: zoom and pan, EXIF orientation, ICC, prefetch
+- [x] **Zoom, pan, rotate and EXIF orientation** (#33): orientation and rotation are applied in the shader. Zooming past the decoded size loads the current image at full size (up to 16384 px).
+- [ ] Phase 1, viewer: ICC color management
 - [ ] Phase 2, feed and caches: thumbnail grid with folder sections, disk cache, SQLite metadata
 - [ ] Phase 3, formats: HEIC, RAW, animation, WebP/AVIF
 - [ ] Phase 4, remote and UI: SSH browsing, info bar and window, file dialog, multiple windows
@@ -52,8 +53,17 @@ Folders are scanned recursively. Hidden files and folders are skipped, and symli
 
 | Input | Action |
 |---|---|
-| Two-finger swipe | Move through images with momentum |
-| `→` `l` `Space` / `←` `h` `Backspace` | Next / previous image |
+| Two-finger swipe | Move through images with momentum; pans when zoomed |
+| Pinch, `Cmd` + scroll | Zoom around the pointer (`Ctrl` + scroll also works). A pinch that ends below fit, or less than 15% above it, springs back to fit |
+| Two-finger double-tap, double-click | Zoom in on the pointer; again to go back to fit |
+| Mouse wheel | Next / previous image; pans when zoomed (`Shift` for sideways) |
+| Drag | Pan when zoomed |
+| `+` / `-` | Zoom in / out |
+| `0` / `1` | Fit to window / actual pixels |
+| `r` / `R` | Rotate 90° clockwise / counter-clockwise |
+| `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
+| `↑` `k` / `↓` `j` | Pan when zoomed |
+| `Space` / `Backspace` | Next / previous image |
 | `Esc` / `q` | Quit |
 
 Options:
