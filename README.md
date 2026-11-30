@@ -14,7 +14,7 @@ A fast image viewer with a justified thumbnail grid and a momentum swipe strip, 
 >
 > This is v2, a rewrite. The original Swift and Metal app was never released and is kept on the [`main`](https://github.com/riadafridishibly/pixe/tree/main) branch for reference.
 
-JPEG is supported, and RAW files through their embedded previews: DNG, ARW, CR2, NEF and NRW. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge. Developing the RAW data itself is planned in [#46](https://github.com/riadafridishibly/pixe/issues/46).
+JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a RAW file through its embedded preview. In image mode it is developed from the sensor data when it is shown larger than its preview, which takes a fraction of a second; the preview shows until then. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge, and a `JPEG | RAW` switch in image mode chooses which one you see.
 
 ## Install (macOS)
 
@@ -22,6 +22,7 @@ Pixe needs a Mac with Metal (any Mac from the last decade) and [Homebrew](https:
 
 ```bash
 brew install odin sdl3 jpeg-turbo little-cms2
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, if you don't have it
 git clone https://github.com/riadafridishibly/pixe.git
 cd pixe
 ./build.sh install
@@ -35,7 +36,7 @@ This builds a release binary and copies it to `~/.local/bin/pixe`. To install so
 
 If `~/.local/bin` isn't on your `PATH`, add it to your shell's config, for example `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`.
 
-The binary links SDL3, libjpeg-turbo and lcms2 from Homebrew, so keep those installed. If pixe stops starting after a `brew upgrade`, run `./build.sh install` again.
+Rust builds [flashraw](https://github.com/ybouane/flashraw), the RAW decoder, which is linked into the binary; the first build takes about a minute. The binary links SDL3, libjpeg-turbo and lcms2 from Homebrew, so keep those installed. If pixe stops starting after a `brew upgrade`, run `./build.sh install` again.
 
 ### Update
 
@@ -123,6 +124,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `+` / `-` | Zoom in / out |
 | `0` / `1` | Fit to window / actual pixels |
 | `r` / `R` | Rotate 90° clockwise / counter-clockwise |
+| `Tab`, click the switch | RAW+JPEG pairs: show the JPEG or the developed RAW. Starts on JPEG, unless a RAW file was opened on its own, and holds while moving between images. A lone RAW file is developed once it is shown larger than its preview (at fit, when the preview is smaller than the window), or always while the switch is on RAW |
 | `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
 | `↑` `k` / `↓` `j` | Pan when zoomed |
 | `Space` / `Backspace` | Next / previous image |
@@ -143,7 +145,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | Windows, input | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
-| RAW | Our own TIFF walker finds the largest embedded JPEG preview, which libjpeg-turbo decodes |
+| RAW | Our own TIFF walker finds the largest embedded JPEG preview, which libjpeg-turbo decodes. [flashraw](https://github.com/ybouane/flashraw) (Rust, through its C API) develops the sensor data; it is pinned to one commit, with every crate under it locked in `third_party/flashraw/Cargo.lock` |
 | Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
 | Text | fontstash, with the [Allo](https://github.com/joshpuckett/allo) font and [Lucide](https://lucide.dev) icons |

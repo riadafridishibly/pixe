@@ -327,3 +327,23 @@ raw_preview_orientation_from_preview :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, p.orientation, 8)
 }
+
+// flashraw is linked and reports failures as errors: the fake sensor data
+// here is a lossless JPEG header with nothing after it.
+@(test)
+raw_develop_fails_cleanly :: proc(t: ^testing.T) {
+	testing.expect(t, raw_library_version() != "")
+
+	d, err, detail := raw_develop("/nonexistent/pixe-raw-test.dng")
+	testing.expect_value(t, err, Error.Read)
+	delete(detail)
+
+	data, _ := dng_like(true)
+	defer delete(data)
+	path := write_temp(t, "develop.dng", data)
+	defer os.remove(path)
+	d, err, detail = raw_develop(path)
+	defer delete(detail)
+	testing.expect(t, err != .None)
+	testing.expect(t, d.frame == nil)
+}
