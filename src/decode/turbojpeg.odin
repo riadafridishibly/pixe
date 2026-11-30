@@ -16,7 +16,6 @@ foreign tj {
 	tj3Init :: proc(init_type: c.int) -> rawptr ---
 	tj3Destroy :: proc(h: rawptr) ---
 	tj3Get :: proc(h: rawptr, param: c.int) -> c.int ---
-	tj3Set :: proc(h: rawptr, param: c.int, value: c.int) -> c.int ---
 	tj3DecompressHeader :: proc(h: rawptr, buf: [^]u8, size: c.size_t) -> c.int ---
 	tj3SetScalingFactor :: proc(h: rawptr, f: Scaling_Factor) -> c.int ---
 	tj3Decompress8 :: proc(h: rawptr, buf: [^]u8, size: c.size_t, dst: [^]u8, pitch: c.int, pf: c.int) -> c.int ---
@@ -29,7 +28,6 @@ foreign tj {
 @(private) TJINIT_DECOMPRESS :: 1
 @(private) TJPARAM_JPEGWIDTH :: 5
 @(private) TJPARAM_JPEGHEIGHT :: 6
-@(private) TJPARAM_SAVEMARKERS :: 25
 @(private) TJPF_RGBA :: 7
 @(private) TJERR_WARNING :: 0
 
@@ -96,18 +94,19 @@ jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Er
 	}
 	j = Jpeg{handle = h, data = data}
 	if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
-		detail = strings.clone_from_cstring(tj3GetErrorStr(h))
-		// TJPARAM_SAVEMARKERS defaults to 2, which reads the ICC profile, and
-		// a damaged set of ICC markers fails the whole header. Retry without
-		// reading markers; the image is then shown without its profile.
-		tj3Set(h, TJPARAM_SAVEMARKERS, 0)
-		if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
+		// It also fails on libjpeg warnings, such as stray bytes before a
+		// marker or a damaged set of ICC markers (no profile is extracted
+		// then, so the image shows as sRGB). Those still read the whole
+		// header, so carry on, as jpeg_decode does. tj3GetErrorCode says
+		// "warning" if any warning came up, even when a fatal error followed,
+		// but the size is only set once the header has been read in full (a
+		// new handle starts at -1), so check that too.
+		if tj3GetErrorCode(h) != TJERR_WARNING || tj3Get(h, TJPARAM_JPEGWIDTH) < 1 {
+			detail = strings.clone_from_cstring(tj3GetErrorStr(h))
 			jpeg_close(&j)
 			return {}, .Header, detail
 		}
-		j.warning = strings.concatenate({"color profile is damaged, showing it as sRGB (", detail, ")"})
-		delete(detail)
-		detail = ""
+		j.warning = strings.clone_from_cstring(tj3GetErrorStr(h))
 	}
 	j.src_w, j.src_h = int(tj3Get(h, TJPARAM_JPEGWIDTH)), int(tj3Get(h, TJPARAM_JPEGHEIGHT))
 	if j.src_w <= 0 || j.src_h <= 0 {
