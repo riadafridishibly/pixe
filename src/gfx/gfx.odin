@@ -25,6 +25,9 @@ Texture :: struct {
 // Center and half extents in NDC (y up).
 Rect :: [4]f32
 
+// Texture region: u0, v0, u1, v1.
+UV_FULL :: [4]f32{0, 0, 1, 1}
+
 init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 	r.window = window
 	r.device = SDL.CreateGPUDevice({.MSL}, ODIN_DEBUG, nil)
@@ -166,6 +169,42 @@ texture_from_staging :: proc(r: ^Renderer, s: ^Staging) -> (tex: Texture, ok: bo
 	return {handle, w, h}, true
 }
 
+// An empty single-level RGBA8 texture, filled with texture_upload.
+texture_create :: proc(r: ^Renderer, w, h: int) -> (tex: Texture, ok: bool) {
+	handle := SDL.CreateGPUTexture(r.device, {
+		type                 = .D2,
+		format               = .R8G8B8A8_UNORM,
+		usage                = {.SAMPLER},
+		width                = u32(w),
+		height               = u32(h),
+		layer_count_or_depth = 1,
+		num_levels           = 1,
+	})
+	if handle == nil {
+		log.errorf("CreateGPUTexture %dx%d: %s", w, h, SDL.GetError())
+		return {}, false
+	}
+	return {handle, w, h}, true
+}
+
+// Replaces a w*h region at x, y with tightly packed RGBA8 `pixels`. Records
+// and submits its own copy, so call it outside frame_begin/frame_end.
+texture_upload :: proc(r: ^Renderer, tex: Texture, x, y, w, h: int, pixels: []u8) -> bool {
+	s, mapped, ok := staging_create(r.device, w, h)
+	if !ok do return false
+	defer staging_release(r.device, &s)
+	copy(mapped, pixels[:w * h * 4])
+	staging_unmap(r.device, s)
+	cmd := SDL.AcquireGPUCommandBuffer(r.device)
+	cp := SDL.BeginGPUCopyPass(cmd)
+	SDL.UploadToGPUTexture(cp, {transfer_buffer = s.buf}, {
+		texture = tex.handle,
+		x = u32(x), y = u32(y), w = u32(w), h = u32(h), d = 1,
+	}, false)
+	SDL.EndGPUCopyPass(cp)
+	return SDL.SubmitGPUCommandBuffer(cmd)
+}
+
 texture_destroy :: proc(r: ^Renderer, tex: ^Texture) {
 	if tex.handle != nil do SDL.ReleaseGPUTexture(r.device, tex.handle)
 	tex^ = {}
@@ -191,9 +230,14 @@ frame_begin :: proc(r: ^Renderer, clear: [4]f32) -> bool {
 }
 
 draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1) {
-	rect, opacity := rect, opacity
-	SDL.PushGPUVertexUniformData(r.cmd, 0, &rect, size_of(rect))
-	SDL.PushGPUFragmentUniformData(r.cmd, 0, &opacity, size_of(opacity))
+	draw_quad_uv(r, tex, rect, UV_FULL, {1, 1, 1, opacity})
+}
+
+draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: [4]f32, tint: [4]f32) {
+	u := [2][4]f32{rect, uv}
+	tint := tint
+	SDL.PushGPUVertexUniformData(r.cmd, 0, &u, size_of(u))
+	SDL.PushGPUFragmentUniformData(r.cmd, 0, &tint, size_of(tint))
 	binding := SDL.GPUTextureSamplerBinding{texture = tex.handle, sampler = r.sampler}
 	SDL.BindGPUFragmentSamplers(r.pass, 0, &binding, 1)
 	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)

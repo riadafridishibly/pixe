@@ -5,23 +5,26 @@ import "core:log"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "library"
 
 USAGE :: `usage: pixe [options] <dir | image.jpg | images...>
        pixe --bench-thumbs [--size=512] [--threads=N] <dir...>
 
+Folders are scanned recursively; hidden files and folders are skipped.
+
 options:
+  --no-recursive    only read the top level of each folder
   --strip-gap=PTS   gap between images while swiping (default 20)
-  --stats           print decode and frame timing to stderr
+  --stats           print scan, decode and frame timing to stderr
 `
 
 Options :: struct {
-	bench:     bool,
-	stats:     bool,
-	size:      int,
-	threads:   int,
-	strip_gap: f32,
-	inputs:    [dynamic]string,
+	bench:        bool,
+	stats:        bool,
+	no_recursive: bool,
+	size:         int,
+	threads:      int,
+	strip_gap:    f32,
+	inputs:       [dynamic]string,
 }
 
 main :: proc() {
@@ -34,6 +37,8 @@ main :: proc() {
 			opts.bench = true
 		case arg == "--stats":
 			opts.stats = true
+		case arg == "--no-recursive":
+			opts.no_recursive = true
 		case strings.has_prefix(arg, "--size="):
 			ok: bool
 			if opts.size, ok = strconv.parse_int(arg[len("--size="):]); !ok || opts.size < 0 do bad_option(arg)
@@ -57,17 +62,15 @@ main :: proc() {
 		os.exit(2)
 	}
 
-	paths, start := library.collect(opts.inputs[:], recursive = opts.bench)
-	if len(paths) == 0 {
-		fmt.eprintln("no JPEG files found")
-		os.exit(1)
+	for arg in opts.inputs {
+		if !os.exists(arg) {
+			fmt.eprintfln("%s: no such file or folder", arg)
+			os.exit(1)
+		}
 	}
 
-	if opts.bench {
-		run_bench(paths[:], opts)
-	} else if !run_viewer(paths[:], start, opts) {
-		os.exit(1)
-	}
+	ok := run_bench(opts) if opts.bench else run_viewer(opts)
+	if !ok do os.exit(1)
 }
 
 bad_option :: proc(arg: string) -> ! {

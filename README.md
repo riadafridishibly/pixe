@@ -30,6 +30,7 @@ The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `So
 ### Status
 
 - [x] **Phase 0, spike** (#29): SDL3 window, Metal quad renderer with mipmaps, turbojpeg decode on a worker pool straight into GPU staging buffers, and the momentum swipe strip ported from the Swift app. macOS trackpad scroll phases come from an NSEvent monitor because SDL3 drops them.
+- [x] **Library scan**: the window opens right away and shows live progress while folders are walked recursively on four threads (`readdir` file types, no per-file `stat`). Paths are kept as a folder table plus file names. A single image argument opens immediately while its folder is read.
 - [ ] Phase 1, viewer: zoom and pan, EXIF orientation, ICC, prefetch
 - [ ] Phase 2, feed and caches: thumbnail grid with folder sections, disk cache, SQLite metadata
 - [ ] Phase 3, formats: HEIC, RAW, animation, WebP/AVIF
@@ -47,6 +48,8 @@ brew install odin sdl3 jpeg-turbo
 ./build.sh run ~/Pictures/trip   # build, then open a folder
 ```
 
+Folders are scanned recursively. Hidden files and folders are skipped, and symlinks to folders are not followed.
+
 | Input | Action |
 |---|---|
 | Two-finger swipe | Move through images with momentum |
@@ -57,13 +60,14 @@ Options:
 
 | Flag | Description |
 |---|---|
+| `--no-recursive` | Read only the top level of each folder |
 | `--strip-gap=PTS` | Gap between images while swiping (default 20) |
-| `--stats` | Print decode and upload times per image and frame timing per animation |
+| `--stats` | Print scan time and list memory, decode and upload times per image, and frame timing per animation |
 | `--bench-thumbs DIR...` | Decode every JPEG under the folders at thumbnail size and report throughput. No window needed |
 | `--size=N` | Thumbnail size for `--bench-thumbs` (default 512) |
 | `--threads=N` | Worker threads for `--bench-thumbs` (default: cores - 1) |
 
-On Linux, only `--bench-thumbs` works for now. Point `PIXE_PREFIX` at a prefix with SDL3 and libjpeg-turbo built into it.
+On Linux, only `--bench-thumbs` works for now. Point `PIXE_PREFIX` at a prefix with SDL3 and libjpeg-turbo built into it, and run `$(odin root)/vendor/stb/src/build_stb.sh` once: the text renderer uses stb_truetype, which Odin ships as source there.
 
 ---
 
