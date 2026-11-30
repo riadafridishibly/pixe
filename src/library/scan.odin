@@ -143,25 +143,31 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 // so RAW+JPEG pairs among them fold together, as they do in a scanned folder.
 @(private = "file")
 add_image_args :: proc(s: ^Scanner) {
-	file_dirs := make(map[string]u32, allocator = context.temp_allocator) // real folder -> list folder
-	files := make(map[u32][dynamic]Found, allocator = context.temp_allocator)
+	Group :: struct {
+		dir:   string, // as given by the first argument in it
+		names: [dynamic]Found,
+	}
+	groups := make(map[string]Group, allocator = context.temp_allocator) // by real folder
 	for a in s.image_args {
 		if s.listed[a.real] do continue
 		dir, name := filepath.split(a.path)
 		dir = clean_dir(dir)
 		real_dir, _ := filepath.split(a.real)
-		group := clean_dir(real_dir) if a.real != "" else dir
-		id, found := file_dirs[group]
+		key := clean_dir(real_dir) if a.real != "" else dir
+		g, found := &groups[key]
 		if !found {
-			id = list_add_dir(&s.list, dir)
-			file_dirs[group] = id
-			files[id] = make([dynamic]Found, context.temp_allocator)
+			groups[key] = {dir, make([dynamic]Found, context.temp_allocator)}
+			g = &groups[key]
 		}
-		append(&files[id], Found{name = name, stat = stat_file(a.path)})
+		append(&g.names, Found{name = name, stat = stat_file(a.path)})
 	}
-	for id, &names in files {
-		pair_twins(&names, "")
-		for n in names do list_add(&s.list, id, n.name, n.stat, n.twin)
+	for _, &g in groups do pair_twins(&g.names, "")
+
+	// Only adding to the list needs the lock, which the progress screen takes.
+	sync.guard(&s.mutex)
+	for _, g in groups {
+		id := list_add_dir(&s.list, g.dir)
+		for n in g.names do list_add(&s.list, id, n.name, n.stat, n.twin)
 	}
 }
 
@@ -326,9 +332,7 @@ coordinate :: proc(s: ^Scanner) {
 		thread.destroy(w)
 	}
 	if !sync.atomic_load(&s.cancel) {
-		sync.mutex_lock(&s.mutex) // the progress screen reads the list
 		add_image_args(s)
-		sync.mutex_unlock(&s.mutex)
 		free_all(context.temp_allocator)
 		sync.atomic_store(&s.sorting, true)
 		t0 := time.tick_now()
