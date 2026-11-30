@@ -8,8 +8,9 @@
 #   ./build.sh install [DIR]  release build, then copy it to DIR (default ~/.local/bin)
 #   ./build.sh uninstall [DIR]
 #
-# Needs odin, SDL3, libjpeg-turbo and lcms2. On macOS:
-#   brew install odin sdl3 jpeg-turbo little-cms2
+# Needs odin, SDL3, libjpeg-turbo and lcms2, and Rust (rustup) for flashraw.
+# On macOS:
+#   brew install odin sdl3 jpeg-turbo little-cms2 rustup
 # Set PIXE_PREFIX to use libraries from another prefix (e.g. a local build on Linux).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -40,6 +41,15 @@ case $mode in
 esac
 
 mkdir -p build
+# flashraw, pinned in third_party/flashraw (Cargo.lock; see its Cargo.toml).
+# --locked refuses to build if the lockfile would change. Run from that
+# folder so rustup picks up its rust-toolchain.toml.
+if ! command -v cargo >/dev/null; then
+	echo "cargo not found: install Rust with rustup (https://rustup.rs) to build flashraw" >&2
+	exit 1
+fi
+(cd third_party/flashraw && cargo build --release --locked --quiet --target-dir ../../build/cargo)
+
 if [[ $mode == test ]]; then
 	for pkg in src/cache src/color src/decode src/feed src/library; do
 		odin test "$pkg" "${flags[@]}" -out:build/test-"$(basename "$pkg")"

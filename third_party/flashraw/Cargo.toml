@@ -1,0 +1,28 @@
+# Builds flashraw's C API (https://github.com/ybouane/flashraw) as one static
+# library for pixe to link. flashraw-capi isn't published to crates.io, so it
+# comes from git, pinned to the commit of the v0.5.3 tag. Cargo.lock pins every
+# crate under it; build with --locked.
+#
+# Updating: bump `rev` in its own pull request, after reading the upstream diff
+# and the diff of Cargo.lock (every new or changed transitive crate).
+[package]
+name = "pixe-flashraw"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Default features off: `icc` (arbitrary output profiles) isn't needed, and
+# `gpu` pulls in wgpu. `jpegxl` reads JPEG XL DNG (Galaxy Expert RAW).
+flashraw-capi = { git = "https://github.com/ybouane/flashraw", rev = "5901af3ec8c5348d7c4d0114e44d70fb1b8276f4", default-features = false, features = ["jpegxl"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = false
+# panic stays "unwind": the C API catches panics and returns an error.

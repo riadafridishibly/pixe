@@ -30,6 +30,8 @@ Decode_Result :: struct {
 	disk:          bool, // at the stored thumbnail size, through the disk cache
 	cache_hit:     bool, // read from the disk cache
 	max_px:        int, // as requested
+	raw:           bool, // as requested: read from the RAW file of a RAW+JPEG pair (or a lone RAW)
+	develop:       bool, // as requested: developed from the sensor data, not the embedded preview
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
 	decode_ms:     f64,
@@ -75,13 +77,15 @@ Loader :: struct {
 
 @(private = "file")
 Job :: struct {
-	loader: ^Loader,
-	path:   string, // owned
-	id:     int,
-	pos:    int,
-	max_px: int,
-	thumb:  bool,
-	disk:   bool,
+	loader:  ^Loader,
+	path:    string, // owned
+	id:      int,
+	pos:     int,
+	max_px:  int,
+	thumb:   bool,
+	disk:    bool,
+	raw:     bool,
+	develop: bool,
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -117,10 +121,12 @@ loader_destroy :: proc(l: ^Loader) {
 // `path` (context.allocator). Thumbnail jobs are kept or skipped by the
 // thumbnail range instead of the distance from the center. A `disk`
 // thumbnail is read from the disk cache, or made at its stored size and
-// saved there; max_px is then only echoed back in the result.
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false) {
+// saved there; max_px is then only echoed back in the result. `develop`
+// develops a RAW file's sensor data at full size (max_px is ignored); `raw`
+// is only echoed back.
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false) {
 	job := new(Job)
-	job^ = {l, path, id, pos, max_px, thumb, disk && l.cache != nil}
+	job^ = {l, path, id, pos, max_px, thumb, disk && l.cache != nil, raw, develop}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -142,7 +148,7 @@ run_job :: proc(task: thread.Task) {
 
 	res: Decode_Result
 	if is_stale(l, job) {
-		res = {id = job.id, skipped = true, full = job.max_px == 0 && !job.thumb, thumb = job.thumb, disk = job.disk, max_px = job.max_px}
+		res = {id = job.id, skipped = true, full = is_full(job), thumb = job.thumb, disk = job.disk, max_px = job.max_px, raw = job.raw, develop = job.develop}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -171,12 +177,23 @@ is_stale :: proc(l: ^Loader, job: ^Job) -> bool {
 }
 
 @(private = "file")
+is_full :: proc(job: ^Job) -> bool {
+	return job.develop || (job.max_px == 0 && !job.thumb)
+}
+
+@(private = "file")
 decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.id = job.id
-	res.full = job.max_px == 0 && !job.thumb
+	res.full = is_full(job)
 	res.thumb = job.thumb
 	res.disk = job.disk
 	res.max_px = job.max_px
+	res.raw = job.raw
+	res.develop = job.develop
+	if job.develop {
+		develop_job(l, job, &res)
+		return
+	}
 	if job.disk {
 		if path, m, ok := cache.thumb_lookup(l.cache, job.id, context.temp_allocator); ok {
 			if decode_cached(l, job, path, m, &res) do return
@@ -211,6 +228,21 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	}
 	pixels_done(l, &res)
 	return
+}
+
+// Develops the sensor data with flashraw: sRGB, already upright.
+@(private = "file")
+develop_job :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
+	d: decode.Developed
+	d, res.err, res.detail = decode.raw_develop(job.path, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
+	if res.err != .None do return
+	defer decode.developed_free(&d)
+	res.w, res.h, res.src_w, res.src_h = d.w, d.h, d.w, d.h
+	res.orientation = 1
+	dst := pixels_create(l, res, d.w, d.h)
+	if dst == nil do return
+	copy(dst, d.pixels[:d.w * d.h * 4])
+	pixels_done(l, res)
 }
 
 // Where the result's pixels go: a mapped GPU upload buffer, or the heap

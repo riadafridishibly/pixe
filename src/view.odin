@@ -75,7 +75,8 @@ current_image :: proc(v: ^Viewer) -> (^Slot, bool) {
 
 // Width over height as drawn, after EXIF orientation and the user's turns.
 shown_aspect :: proc(v: ^Viewer, s: Slot, pos: int) -> f32 {
-	return 1 / s.aspect if pos == v.cur && v.view.turns & 1 == 1 else s.aspect
+	a := slot_aspect(s)
+	return 1 / a if pos == v.cur && v.view.turns & 1 == 1 else a
 }
 
 // Size in pixels of an image with this aspect fitted to the window.
@@ -338,21 +339,26 @@ image_quad :: proc(v: ^Viewer, s: Slot, pos: int, x: f32) -> (rect: gfx.Rect, uv
 		turns = v.view.turns
 		center += {v.view.pan.x * 2 / v.pix_w, -v.view.pan.y * 2 / v.pix_h}
 	}
-	return {center.x, center.y, size.x / v.pix_w, size.y / v.pix_h}, gfx.uv_oriented(s.orientation, turns)
+	_, orientation, _ := slot_texture(s)
+	return {center.x, center.y, size.x / v.pix_w, size.y / v.pix_h}, gfx.uv_oriented(orientation, turns)
 }
 
 // Asks for the current image at full size once its texels are drawn larger
-// than screen pixels.
+// than screen pixels. A RAW file is developed instead: always with the switch
+// on RAW, otherwise once its preview is drawn larger than it is. Not while
+// the strip moves, which may only pass through the image.
 request_full_size :: proc(v: ^Viewer) {
+	if v.state == .Tracking || v.state == .Momentum do return
 	s, ok := current_image(v)
 	if !ok || s.full != .None do return
 	have := max(s.tex.w, s.tex.h)
-	if have >= max(s.src_w, s.src_h) do return
+	if !s.raw && have >= max(s.src_w, s.src_h) do return
 	size := current_size(v, s^)
-	if max(size.x, size.y) <= f32(have) do return
+	if !(s.raw && v.raw_mode) && max(size.x, size.y) <= f32(have) do return
 	s.full = .Requested
 	id := id_at(v, v.cur)
-	loader_request(&v.loader, path_of(v, id), id, -1 if v.scanning else v.cur, 0)
+	path, raw := source_of(v, id)
+	loader_request(&v.loader, path, id, -1 if v.scanning else v.cur, 0, raw = raw, develop = raw)
 }
 
 // Frees full-size textures of images that are now more than FULL_RADIUS away.

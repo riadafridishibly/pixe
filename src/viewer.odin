@@ -36,15 +36,30 @@ SCAN_TITLE_INTERVAL :: 100 * time.Millisecond
 SCAN_POLL_MS :: 33 // how often the loop wakes to check the scan and redraw its progress
 
 Slot :: struct {
-	tex:          gfx.Texture, // display size; nil handle when decoding failed
-	full_tex:     gfx.Texture, // full size, once zooming asked for it
-	full:         Full_State,
-	aspect:       f32, // upright, after EXIF orientation
-	orientation:  int,
-	transform:    ^color.Transform, // from the embedded profile; nil: sRGB
-	src_w, src_h: int, // as stored
-	err:          decode.Error,
-	detail:       string, // owned
+	tex:              gfx.Texture, // display size; nil handle when decoding failed
+	full_tex:         gfx.Texture, // full size, once zooming asked for it; for a RAW, developed
+	full:             Full_State,
+	aspect:           f32, // upright, after EXIF orientation
+	orientation:      int,
+	full_aspect:      f32, // the same for full_tex: a developed RAW is already upright,
+	full_orientation: int, // and its crop can differ from the preview's
+	transform:        ^color.Transform, // from the embedded profile; nil: sRGB
+	src_w, src_h:     int, // as stored; for a RAW, its preview's until developed
+	raw:              bool, // shows the RAW file: its preview, then developed
+	err:              decode.Error,
+	detail:           string, // owned
+}
+
+// The texture to draw for a slot, how it is turned, and its color transform.
+// A developed RAW is sRGB; `transform` is its preview's.
+slot_texture :: proc(s: Slot) -> (tex: gfx.Texture, orientation: int, xf: ^color.Transform) {
+	if s.full_tex.handle != nil do return s.full_tex, s.full_orientation, nil if s.raw else s.transform
+	return s.tex, s.orientation, s.transform
+}
+
+// Upright width over height of what slot_texture draws.
+slot_aspect :: proc(s: Slot) -> f32 {
+	return s.full_aspect if s.full_tex.handle != nil else s.aspect
 }
 
 @(private = "file")
@@ -99,7 +114,8 @@ Viewer :: struct {
 	n:             int, // images in view order
 	cur:           int, // position of the current image
 	slots:         map[int]Slot, // by entry id
-	requested:     map[int]bool, // by entry id
+	requested:     map[int]bool, // by entry id: whether the request is for the RAW file
+	raw_mode:      bool, // the JPEG | RAW switch: show RAW+JPEG pairs by their RAW file
 	warned:        map[int]bool, // entry ids whose decode warning was logged
 	title_at:      time.Tick,
 	loader:        Loader,
@@ -144,6 +160,8 @@ run_viewer :: proc(opts: Options) -> bool {
 		v.start_path = opts.inputs[0]
 		v.n = 1
 		v.mode = .Image
+		// JPEG first, unless a RAW file was opened on its own.
+		v.raw_mode = library.is_raw(v.start_path)
 	}
 
 	if !SDL.Init({.VIDEO}) {
@@ -374,13 +392,18 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			zoom_to_actual(v)
 		case .R:
 			rotate(v, -1 if shift else 1)
+		case .TAB:
+			if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, !v.raw_mode)
 		}
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
 		} else if ev.button.button == SDL.BUTTON_LEFT {
-			if ev.button.clicks == 2 {
+			scale := v.pix_w / v.pts_w
+			if raw, hit := raw_switch_hit(v, ev.button.x * scale, ev.button.y * scale); hit {
+				set_raw_mode(v, raw)
+			} else if ev.button.clicks == 2 {
 				v.view.dragging = false
 				smart_zoom(v)
 			} else if pan := can_pan(v); pan.x || pan.y {
@@ -431,7 +454,7 @@ set_title :: proc(v: ^Viewer) {
 		SDL.SetWindowTitle(v.window, "pixe — no images")
 		return
 	}
-	path := path_of(v, id_at(v, v.cur), context.temp_allocator)
+	path, _ := source_of(v, id_at(v, v.cur), context.temp_allocator)
 	total := fmt.tprint(v.n) if !v.scanning else "…"
 	SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — %d/%s%s — %s", v.cur + 1, total, zoom_label(v), path))
 }
@@ -451,6 +474,46 @@ path_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> string {
 	return strings.clone(v.start_path, allocator) if v.scanning else library.path(v.list, id, allocator)
 }
 
+// Whether an entry is a RAW+JPEG pair, which the switch applies to.
+is_pair :: proc(v: ^Viewer, id: int) -> bool {
+	return !v.scanning && v.list.entries[id].twin != ""
+}
+
+// Whether image mode shows an entry by its RAW file: a pair as the switch
+// says, any other entry by what it is.
+wants_raw :: proc(v: ^Viewer, id: int) -> bool {
+	if v.scanning do return library.is_raw(v.start_path)
+	e := v.list.entries[id]
+	if e.twin != "" do return v.raw_mode
+	return library.is_raw(e.name)
+}
+
+// The file image mode shows for an entry (see wants_raw).
+source_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> (path: string, raw: bool) {
+	raw = wants_raw(v, id)
+	return file_of(v, id, raw, allocator), raw
+}
+
+// An entry's RAW or JPEG file; its own file when it isn't a pair.
+file_of :: proc(v: ^Viewer, id: int, raw: bool, allocator := context.allocator) -> string {
+	if v.scanning do return strings.clone(v.start_path, allocator)
+	e := v.list.entries[id]
+	name := e.name
+	if e.twin != "" && library.is_raw(e.name) != raw do name = e.twin
+	return library.join(v.list.dirs[e.dir], name, allocator)
+}
+
+// Flips the JPEG | RAW switch. Slots showing the other file stay up until
+// their replacements arrive.
+set_raw_mode :: proc(v: ^Viewer, raw: bool) {
+	if raw == v.raw_mode do return
+	v.raw_mode = raw
+	v.dirty = true
+	set_title(v)
+	refresh_neighbors(v)
+	request_full_size(v) // a lone RAW develops in RAW mode
+}
+
 @(private = "file")
 wrap :: proc(v: ^Viewer, i: int) -> int {
 	return ((i % v.n) + v.n) % v.n
@@ -465,7 +528,7 @@ rel :: proc(v: ^Viewer, pos: int) -> int {
 @(private = "file")
 aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
 	id := id_at(v, pos)
-	if s, ok := v.slots[id]; ok do return s.aspect
+	if s, ok := v.slots[id]; ok do return slot_aspect(s)
 	if a := known_aspect(v, id); a > 0 do return a // from its thumbnail
 	return 1
 }
@@ -479,6 +542,7 @@ go :: proc(v: ^Viewer, dir: int) {
 	// when images change slots; otherwise they'd jump between the two.
 	if v.strip_visible do v.side_fade = 1
 	refresh_neighbors(v)
+	request_full_size(v) // a RAW develops
 	set_title(v)
 }
 
@@ -489,11 +553,15 @@ refresh_neighbors :: proc(v: ^Viewer) {
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
 		id := id_at(v, pos)
-		if id in v.slots || id in v.requested do continue
-		v.requested[id] = true
+		// A slot showing the other file of a pair stays until this arrives.
+		want := wants_raw(v, id)
+		if s, ok := v.slots[id]; ok && s.raw == want do continue
+		if r, ok := v.requested[id]; ok && r == want do continue
+		v.requested[id] = want
 		// Before the scan ends, positions aren't final: the image's place in
 		// the sorted list may be far from 0, and the job mustn't be dropped.
-		loader_request(&v.loader, path_of(v, id), id, -1 if v.scanning else pos, v.display_px)
+		path, raw := source_of(v, id)
+		loader_request(&v.loader, path, id, -1 if v.scanning else pos, v.display_px, raw = raw)
 	}
 	far := make([dynamic]int, context.temp_allocator)
 	for id in v.slots do if abs(rel(v, pos_of(v, id))) > KEEP_RADIUS do append(&far, id)
@@ -521,10 +589,12 @@ process_results :: proc(v: ^Viewer) {
 			if add_full_size(v, &r) do budget -= THUMB_COST_IMAGE
 			continue
 		}
-		delete_key(&v.requested, r.id)
+		if req, ok := v.requested[r.id]; ok && req == r.raw do delete_key(&v.requested, r.id)
 
 		if r.skipped do skipped = true
 		if r.skipped || abs(rel(v, pos_of(v, r.id))) > KEEP_RADIUS do continue
+		// The switch moved since it was asked for; the other file is on its way.
+		if r.raw != wants_raw(v, r.id) do continue
 		// Known sizes keep their shape in the strip; failed slots aren't retried.
 		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
@@ -532,11 +602,13 @@ process_results :: proc(v: ^Viewer) {
 		// Once per image, though its slot may be dropped and decoded again.
 		if r.warning != "" && !(r.id in v.warned) {
 			v.warned[r.id] = true
-			log.warnf("%s: %s", path_of(v, r.id, context.temp_allocator), r.warning)
+			log.warnf("%s: %s", file_of(v, r.id, r.raw, context.temp_allocator), r.warning)
 		}
+		// Replaces a slot showing the other file of a pair.
+		if old, ok := &v.slots[r.id]; ok do slot_destroy(v, old)
 		if r.err != .None {
-			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
-			v.slots[r.id] = {aspect = aspect, err = r.err, detail = r.detail}
+			log.warnf("%s: %s %s", file_of(v, r.id, r.raw, context.temp_allocator), decode.error_message(r.err), r.detail)
+			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = r.err, detail = r.detail}
 			r.detail = ""
 			v.dirty = true
 			continue
@@ -544,18 +616,18 @@ process_results :: proc(v: ^Viewer) {
 		t0 := time.tick_now()
 		tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 		if !ok {
-			v.slots[r.id] = {aspect = aspect, err = .Gpu_Memory}
+			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = .Gpu_Memory}
 			v.dirty = true
 			continue
 		}
-		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h}
+		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h, raw = r.raw}
 		budget -= THUMB_COST_IMAGE
 		if r.id == id_at(v, v.cur) do request_full_size(v) // zoomed in before it arrived
 		v.dirty = true
 		if v.opts.stats {
 			fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s",
 				r.decode_ms, time.duration_milliseconds(time.tick_since(t0)),
-				r.w, r.h, rel(v, pos_of(v, r.id)), path_of(v, r.id, context.temp_allocator))
+				r.w, r.h, rel(v, pos_of(v, r.id)), file_of(v, r.id, r.raw, context.temp_allocator))
 		}
 	}
 }
@@ -565,30 +637,41 @@ process_results :: proc(v: ^Viewer) {
 @(private = "file")
 add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	s, ok := &v.slots[r.id]
-	// The slot may have been dropped and made again since the request.
-	if !ok || s.full != .Requested do return false
+	// The slot may have been dropped and made again since the request, or
+	// replaced by the other file of its pair.
+	if !ok || s.full != .Requested || s.raw != r.raw do return false
 	if r.skipped || abs(rel(v, pos_of(v, r.id))) > FULL_RADIUS {
 		s.full = .None
 		return false
 	}
+	what := "developing" if r.develop else "at full size"
 	if r.err != .None {
-		log.warnf("%s at full size: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
+		log.warnf("%s %s: %s %s", file_of(v, r.id, r.raw, context.temp_allocator), what, decode.error_message(r.err), r.detail)
 		s.full = .Failed
+		v.dirty = true
 		return false
 	}
 	t0 := time.tick_now()
 	tex, tok := gfx.texture_from_staging(&v.r, &r.staging)
 	if !tok {
 		s.full = .Failed
+		v.dirty = true
 		return false
 	}
 	s.full_tex = tex
 	s.full = .Done
+	if r.develop {
+		s.full_orientation = r.orientation
+		s.full_aspect = f32(r.w) / f32(r.h)
+		s.src_w, s.src_h = r.w, r.h
+	} else {
+		s.full_orientation, s.full_aspect = s.orientation, s.aspect
+	}
 	v.dirty = true
 	if v.opts.stats {
-		fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] full size %s",
+		fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s %s",
 			r.decode_ms, time.duration_milliseconds(time.tick_since(t0)),
-			r.w, r.h, rel(v, pos_of(v, r.id)), path_of(v, r.id, context.temp_allocator))
+			r.w, r.h, rel(v, pos_of(v, r.id)), what, file_of(v, r.id, r.raw, context.temp_allocator))
 	}
 	return true
 }
@@ -781,6 +864,7 @@ stop_strip :: proc(v: ^Viewer) {
 	v.offset, v.velocity = 0, 0
 	v.strip_visible = false
 	v.dirty = true
+	request_full_size(v)
 }
 
 // Keyboard and wheel steps: switch now, then let the spring slide the new
@@ -813,6 +897,7 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 		if abs(v.velocity) < 0.5 {
 			v.state = .Settling // one way: never back to momentum
 			snap_to_nearest(v)
+			request_full_size(v) // the image it lands on is known now
 		}
 	case .Settling:
 		anim.spring_step(&v.offset, &v.velocity, dt)
@@ -842,6 +927,7 @@ render :: proc(v: ^Viewer) {
 	nd := strip_layout(v, &draws)
 	// Card text goes into the atlas before the pass starts.
 	for d in draws[:nd] do layout_failure(v, d)
+	layout_raw_switch(v)
 	ui.flush(&v.text, &v.r)
 
 	defer gfx.frame_end(&v.r)
@@ -912,7 +998,8 @@ draw_image :: proc(v: ^Viewer, d: Draw) {
 	s, ok := v.slots[id_at(v, d.pos)]
 	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
-	gfx.draw_quad(&v.r, s.full_tex if s.full_tex.handle != nil else s.tex, rect, d.opacity, uv, s.transform)
+	tex, _, xf := slot_texture(s)
+	gfx.draw_quad(&v.r, tex, rect, d.opacity, uv, xf)
 }
 
 // A card in place of an image that couldn't be shown: what went wrong, the
@@ -932,7 +1019,7 @@ layout_failure :: proc(v: ^Viewer, d: Draw) {
 	w := clamp(slot_w, pt(320, scale), pt(560, scale))
 	pad := pt(24, scale)
 	inner := w - 2 * pad
-	name := filepath.base(path_of(v, id_at(v, d.pos), context.temp_allocator))
+	name := filepath.base(file_of(v, id_at(v, d.pos), s.raw, context.temp_allocator))
 
 	lines: [4]struct {
 		s:     string,
