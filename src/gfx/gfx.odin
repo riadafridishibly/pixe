@@ -47,12 +47,13 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 		num_uniform_buffers = 1,
 	})
 	fs := SDL.CreateGPUShader(r.device, {
-		code_size    = len(QUAD_MSL),
-		code         = raw_data(QUAD_MSL),
-		entrypoint   = "fs_main",
-		format       = {.MSL},
-		stage        = .FRAGMENT,
-		num_samplers = 1,
+		code_size           = len(QUAD_MSL),
+		code                = raw_data(QUAD_MSL),
+		entrypoint          = "fs_main",
+		format              = {.MSL},
+		stage               = .FRAGMENT,
+		num_samplers        = 1,
+		num_uniform_buffers = 1,
 	})
 	if vs == nil || fs == nil {
 		log.errorf("CreateGPUShader: %s", SDL.GetError())
@@ -62,7 +63,18 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 	defer SDL.ReleaseGPUShader(r.device, fs)
 
 	targets := []SDL.GPUColorTargetDescription {
-		{format = SDL.GetGPUSwapchainTextureFormat(r.device, window)},
+		{
+			format = SDL.GetGPUSwapchainTextureFormat(r.device, window),
+			blend_state = {
+				enable_blend          = true,
+				src_color_blendfactor = .SRC_ALPHA,
+				dst_color_blendfactor = .ONE_MINUS_SRC_ALPHA,
+				color_blend_op        = .ADD,
+				src_alpha_blendfactor = .ONE,
+				dst_alpha_blendfactor = .ONE_MINUS_SRC_ALPHA,
+				alpha_blend_op        = .ADD,
+			},
+		},
 	}
 	r.pipeline = SDL.CreateGPUGraphicsPipeline(r.device, {
 		vertex_shader = vs,
@@ -178,9 +190,10 @@ frame_begin :: proc(r: ^Renderer, clear: [4]f32) -> bool {
 	return true
 }
 
-draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect) {
-	rect := rect
+draw_quad :: proc(r: ^Renderer, tex: Texture, rect: Rect, opacity: f32 = 1) {
+	rect, opacity := rect, opacity
 	SDL.PushGPUVertexUniformData(r.cmd, 0, &rect, size_of(rect))
+	SDL.PushGPUFragmentUniformData(r.cmd, 0, &opacity, size_of(opacity))
 	binding := SDL.GPUTextureSamplerBinding{texture = tex.handle, sampler = r.sampler}
 	SDL.BindGPUFragmentSamplers(r.pass, 0, &binding, 1)
 	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)

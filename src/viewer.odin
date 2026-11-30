@@ -18,6 +18,8 @@ PREFETCH_ORDER :: [?]int{0, 1, -1, 2, -2, 3, -3}
 STRIP_SLOTS :: 3 // neighbors drawn on each side while swiping
 UPLOADS_PER_FRAME :: 3
 CLEAR_COLOR :: [4]f32{0.08, 0.08, 0.08, 1}
+SIDE_FADE_IN :: 0.08 // seconds
+SIDE_FADE_OUT :: 0.25
 
 Slot :: struct {
 	tex:    gfx.Texture, // nil handle when decoding failed
@@ -58,6 +60,7 @@ Viewer :: struct {
 	// out from it. Velocity is NDC per second.
 	state:         Strip_State,
 	strip_visible: bool,
+	side_fade:     f32, // 0..1, opacity ramp for the neighbors around the current image
 	offset:        f32,
 	velocity:      f32,
 	tracker:       anim.Velocity_Tracker,
@@ -75,12 +78,19 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 	defer SDL.Quit()
 
 	v := Viewer{opts = opts, paths = paths, cur = start}
-	v.window = SDL.CreateWindow("pixe", 1280, 800, {.RESIZABLE, .HIGH_PIXEL_DENSITY})
+	// Like the Swift app: 75% of the focused screen's usable area, centered.
+	// SDL on its own would always open on the primary display.
+	area := SDL.Rect{0, 0, 1707, 1067}
+	_ = SDL.GetDisplayUsableBounds(initial_display(), &area)
+	w, h := area.w * 3 / 4, area.h * 3 / 4
+	v.window = SDL.CreateWindow("pixe", w, h, {.RESIZABLE, .HIGH_PIXEL_DENSITY, .HIDDEN})
 	if v.window == nil {
 		log.errorf("CreateWindow: %s", SDL.GetError())
 		return false
 	}
 	defer SDL.DestroyWindow(v.window)
+	_ = SDL.SetWindowPosition(v.window, area.x + (area.w - w) / 2, area.y + (area.h - h) / 2)
+	_ = SDL.ShowWindow(v.window)
 	if !gfx.init(&v.r, v.window) do return false
 	defer gfx.destroy(&v.r)
 
@@ -135,9 +145,20 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 	return true
 }
 
+// The display with keyboard focus, else the one under the mouse, else the primary.
+@(private = "file")
+initial_display :: proc() -> SDL.DisplayID {
+	x, y, ok := platform.focused_screen_center()
+	if !ok do _ = SDL.GetGlobalMouseState(&x, &y)
+	d := SDL.GetDisplayForPoint({i32(x), i32(y)})
+	if d == 0 do d = SDL.GetPrimaryDisplay()
+	log.debugf("opening on display %q (focused screen found: %v)", SDL.GetDisplayName(d), ok)
+	return d
+}
+
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
-	return v.state == .Momentum || v.state == .Settling
+	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
 }
 
 @(private = "file")
@@ -408,6 +429,7 @@ navigate :: proc(v: ^Viewer, dir: int) {
 	}
 	v.state = .Settling
 	v.strip_visible = true
+	v.side_fade = 1 // the image we just left is now a neighbor; keep it opaque
 }
 
 @(private = "file")
@@ -425,6 +447,12 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 		anim.spring_step(&v.offset, &v.velocity, dt)
 		if abs(v.offset) < 0.0005 && abs(v.velocity) < 0.05 do stop_strip(v)
 	}
+	// Neighbors peeking in beside a narrow image fade instead of popping.
+	if v.strip_visible {
+		v.side_fade = min(1, v.side_fade + dt / SIDE_FADE_IN)
+	} else {
+		v.side_fade = max(0, v.side_fade - dt / SIDE_FADE_OUT)
+	}
 }
 
 // ---- drawing ----
@@ -434,7 +462,7 @@ render :: proc(v: ^Viewer) {
 	defer gfx.frame_end(&v.r)
 	if !gfx.frame_begin(&v.r, CLEAR_COLOR) do return
 
-	if !v.strip_visible || len(v.paths) < 2 {
+	if (!v.strip_visible && v.side_fade == 0) || len(v.paths) < 2 {
 		draw_image(v, v.cur, 0)
 		return
 	}
@@ -453,6 +481,8 @@ render :: proc(v: ^Viewer) {
 	// strip is moving to reveal.
 	drawn: [2 * N + 1]int
 	ndrawn := 0
+	t := v.side_fade
+	fade := t * t * (3 - 2 * t) // smoothstep
 	side := -1 if v.offset > 0 else 1
 	order: [2 * N + 1]int
 	for k in 1 ..= N do order[2 * k - 1], order[2 * k] = side * k, -side * k
@@ -463,15 +493,15 @@ render :: proc(v: ^Viewer) {
 		for d in drawn[:ndrawn] do if d == i do continue outer
 		drawn[ndrawn] = i
 		ndrawn += 1
-		draw_image(v, i, c)
+		draw_image(v, i, c, 1 if r == 0 else fade)
 	}
 }
 
 @(private = "file")
-draw_image :: proc(v: ^Viewer, i: int, center_x: f32) {
+draw_image :: proc(v: ^Viewer, i: int, center_x: f32, opacity: f32 = 1) {
 	s, ok := v.slots[i]
-	if !ok || s.tex.handle == nil do return
-	gfx.draw_quad(&v.r, s.tex, {center_x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2})
+	if !ok || s.tex.handle == nil || opacity <= 0 do return
+	gfx.draw_quad(&v.r, s.tex, {center_x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2}, opacity)
 }
 
 // With --stats, reports frame pacing for each animation: frames that took
