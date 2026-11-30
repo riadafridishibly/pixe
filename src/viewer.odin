@@ -222,6 +222,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		strip_moving := v.state == .Momentum || v.state == .Settling
 		update_strip(&v, dt)
 		view_step(&v, dt)
+		view_title_tick(&v)
 
 		if v.dirty || animating {
 			v.dirty = false
@@ -297,7 +298,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
-		pannable := v.view.zoom > 1
+		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE, .Q:
 			return false
@@ -306,15 +307,15 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		case .BACKSPACE:
 			navigate(v, -1)
 		case .RIGHT, .L:
-			if pannable do pan_step(v, {-1, 0})
+			if pan.x do pan_step(v, {-1, 0})
 			else do navigate(v, 1)
 		case .LEFT, .H:
-			if pannable do pan_step(v, {1, 0})
+			if pan.x do pan_step(v, {1, 0})
 			else do navigate(v, -1)
 		case .UP, .K:
-			if pannable do pan_step(v, {0, 1})
+			if pan.y do pan_step(v, {0, 1})
 		case .DOWN, .J:
-			if pannable do pan_step(v, {0, -1})
+			if pan.y do pan_step(v, {0, -1})
 		case .EQUALS, .KP_PLUS:
 			zoom_animated(v, ZOOM_KEY_STEP, relative = true)
 		case .MINUS, .KP_MINUS:
@@ -332,7 +333,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if ev.button.clicks == 2 {
 				v.view.dragging = false
 				smart_zoom(v)
-			} else if v.view.zoom > 1 {
+			} else if pan := can_pan(v); pan.x || pan.y {
 				v.view.dragging = true
 			}
 		}
@@ -355,7 +356,8 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LSHIFT, .RSHIFT} != {} do mods += {.Shift}
 			if m & {.LCTRL, .RCTRL} != {} do mods += {.Ctrl}
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
-			on_scroll(v, {dx = ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED})
+			// SDL's x is positive for scrolling right, which moves content left.
+			on_scroll(v, {dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED})
 		}
 	}
 	return true
@@ -587,17 +589,18 @@ snap_to_nearest :: proc(v: ^Viewer) {
 
 // ---- gestures ----
 
-// The wheel scrolls the content: the list of images at fit, the image itself
-// once zoomed. Cmd (or Ctrl) + scroll zooms.
+// The wheel scrolls the content: the image itself when it is larger than the
+// window, otherwise the list of images. Cmd (or Ctrl) + scroll zooms.
 @(private = "file")
 on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 	watchdog_input(&v.watchdog, {kind = .Scroll, x = se.dx, y = se.dy, phase = se.phase, momentum = se.momentum, mods = se.mods, precise = se.precise})
 	zoom_mod := se.mods & {.Cmd, .Ctrl} != {}
 	if se.phase == .None && se.momentum == .None {
 		// Notched wheel, or a precise device that reports no phases.
+		pan := can_pan(v)
 		if zoom_mod {
 			zoom_scroll(v, se)
-		} else if view_transformed(v) {
+		} else if pan.x || pan.y {
 			pan_wheel(v, se)
 		} else if !se.precise && se.dy != 0 {
 			navigate(v, 1 if se.dy < 0 else -1)
@@ -614,9 +617,15 @@ on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 		switch {
 		case zoom_mod:
 			v.gesture = .Zoom
-		case view_transformed(v):
+		case can_pan(v) != {false, false}:
 			v.gesture = .Pan
 		case v.n > 1:
+			// Rotated, or zoomed out below fit: nothing to pan, so swipe as
+			// at fit. Navigating would reset the view anyway.
+			if view_transformed(v) {
+				view_reset(v)
+				set_title(v)
+			}
 			v.gesture = .Swipe
 			begin_swipe(v)
 		case:

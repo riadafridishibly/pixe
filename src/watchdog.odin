@@ -4,12 +4,15 @@ import "core:fmt"
 import "core:os"
 import "core:sync"
 import "core:thread"
+import "core:strings"
 import "core:time"
 import "platform"
 
 // Reports a main thread that stops coming back to the event loop: the stage
 // of the loop it is stuck in, the viewer state and the last inputs. With
 // --stats it also takes a stack sample of the process (macOS `sample`).
+// The report reads main-thread state without locking; it only runs after the
+// loop has made no progress for STALL_AFTER, and it's a debugging aid.
 // Moving or resizing the window can hold the main thread inside the OS event
 // loop for a while, which shows up here as a stall in the Events stage.
 
@@ -146,7 +149,10 @@ report :: proc(w: ^Watchdog, stuck: time.Duration) {
 	when ODIN_OS == .Darwin {
 		if !w.sample do return
 		pid := os.get_pid()
-		path := fmt.tprintf("/tmp/pixe-hang-%d.txt", pid)
+		// $TMPDIR is a per-user folder on macOS, unlike /tmp.
+		dir := os.get_env("TMPDIR", context.temp_allocator)
+		if dir == "" do dir = "/tmp"
+		path := fmt.tprintf("%s/pixe-hang-%d.txt", strings.trim_right(dir, "/"), pid)
 		fmt.eprintfln("  sampling the process for 2 s into %s ...", path)
 		state, out, errs, err := os.process_exec({command = {"/usr/bin/sample", fmt.tprint(pid), "2", "-file", path}}, context.temp_allocator)
 		if err != nil || !state.success {

@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:time"
 import "anim"
 import "gfx"
 import "platform"
@@ -21,7 +22,8 @@ PINCH_RUBBER :: 0.35 // below fit, a pinch moves zoom this much (in log zoom)
 SMART_ZOOM_MIN :: 2 // smart zoom goes to actual pixels, or this much of fit if more
 PAN_PER_WHEEL_LINE :: 0.15 // of the window height
 PAN_KEY_STEP :: 0.1 // of the window size
-FULL_RADIUS :: 1 // full-size textures kept on each side of the current image
+FULL_RADIUS :: 0 // full-size textures kept on each side of the current one; each can be over 1 GB
+TITLE_INTERVAL :: 100 * time.Millisecond // zoom percent in the title updates at most this often
 
 View :: struct {
 	zoom:      f32,
@@ -41,7 +43,9 @@ View :: struct {
 	pinch:     f32,
 
 	dragging:  bool,
-	label:     int, // zoom percent last put in the window title
+	label:     int, // zoom percent for the window title
+	label_due: bool, // label changed since the title was last set
+	title_at:  time.Tick,
 }
 
 Full_State :: enum u8 {
@@ -97,6 +101,15 @@ zoom_max :: proc(v: ^Viewer, s: Slot) -> f32 {
 	return max(ZOOM_MAX, actual_zoom(v, s))
 }
 
+// Per axis, whether the current image is larger than the window, so the
+// wheel, keys and drag have something to pan. Otherwise they navigate.
+can_pan :: proc(v: ^Viewer) -> [2]bool {
+	s, ok := current_image(v)
+	if !ok do return {}
+	size := current_size(v, s^)
+	return {size.x > v.pix_w + 0.5, size.y > v.pix_h + 0.5}
+}
+
 // An image larger than the window can't be dragged past its edges; a
 // smaller one stays centered on that axis.
 @(private = "file")
@@ -123,11 +136,28 @@ apply_zoom :: proc(v: ^Viewer, s: ^Slot, anchor: [2]f32, zoom: f32) {
 	v.view.zoom = z
 	clamp_pan(v, s^)
 	request_full_size(v)
-	if pct := zoom_percent(v, s^); pct != v.view.label {
-		v.view.label = pct
-		set_title(v)
-	}
+	update_label(v, s^)
 	v.dirty = true
+}
+
+// Recomputes the title's zoom percent, which depends on the fit size as well
+// as the zoom. The title itself is set by view_title_tick.
+@(private = "file")
+update_label :: proc(v: ^Viewer, s: Slot) {
+	if pct := zoom_percent(v, s); pct != v.view.label {
+		v.view.label = pct
+		v.view.label_due = true
+	}
+}
+
+// Called once per loop: puts a changed zoom percent into the window title,
+// at most every TITLE_INTERVAL, since a pinch or zoom animation changes it
+// nearly every frame and each title change is an AppKit call.
+view_title_tick :: proc(v: ^Viewer) {
+	if !v.view.label_due || time.tick_since(v.view.title_at) < TITLE_INTERVAL do return
+	v.view.label_due = false
+	v.view.title_at = time.tick_now()
+	set_title(v)
 }
 
 // Pinch, wheel and trackpad zoom: applied at once, anchored at the pointer.
@@ -258,14 +288,16 @@ rotate :: proc(v: ^Viewer, dir: int) {
 	if !ok do return
 	begin_view_change(v)
 	if v.view.animating {
+		// Finish the zoom around its anchor, so the pan matches it.
 		v.view.animating = false
-		v.view.zoom = v.view.target
+		apply_zoom(v, s, v.view.anchor, v.view.target)
 	}
 	p := v.view.pan
 	v.view.pan = {-p.y, p.x} if dir > 0 else {p.y, -p.x}
 	v.view.turns = (v.view.turns + (1 if dir > 0 else 3)) & 3
 	clamp_pan(v, s^)
 	request_full_size(v)
+	update_label(v, s^)
 	v.dirty = true
 }
 
@@ -283,6 +315,7 @@ view_resized :: proc(v: ^Viewer, old_fit: f32) {
 	v.view.pan *= current_fit_width(v) / old_fit
 	clamp_pan(v, s^)
 	request_full_size(v)
+	update_label(v, s^)
 }
 
 // The mouse position, in pixels from the window center.
