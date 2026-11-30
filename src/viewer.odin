@@ -51,6 +51,8 @@ Slot :: struct {
 	developing:       bool, // the full-size request is a develop (status for the switch)
 	err:              decode.Error,
 	detail:           string, // owned
+	exif:             decode.Exif, // camera details, of the file shown (the RAW's for a pair in RAW mode)
+	has_exif:         bool,
 }
 
 // The texture to draw for a slot, how it is turned, and its color transform.
@@ -628,7 +630,7 @@ process_results :: proc(v: ^Viewer) {
 		if old, ok := &v.slots[r.id]; ok do slot_destroy(v, old)
 		if r.err != .None {
 			log.warnf("%s: %s %s", file_of(v, r.id, r.raw, context.temp_allocator), decode.error_message(r.err), r.detail)
-			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = r.err, detail = r.detail}
+			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = r.err, detail = r.detail, exif = r.exif, has_exif = r.has_exif}
 			r.detail = ""
 			v.dirty = true
 			continue
@@ -636,11 +638,11 @@ process_results :: proc(v: ^Viewer) {
 		t0 := time.tick_now()
 		tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 		if !ok {
-			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = .Gpu_Memory}
+			v.slots[r.id] = {aspect = aspect, raw = r.raw, err = .Gpu_Memory, exif = r.exif, has_exif = r.has_exif}
 			v.dirty = true
 			continue
 		}
-		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h, raw = r.raw}
+		v.slots[r.id] = {tex = tex, aspect = aspect, orientation = r.orientation, transform = r.transform, src_w = r.src_w, src_h = r.src_h, raw = r.raw, exif = r.exif, has_exif = r.has_exif}
 		budget -= THUMB_COST_IMAGE
 		if r.id == id_at(v, v.cur) {
 			view_content_changed(v) // the other file of a pair may differ in shape

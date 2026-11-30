@@ -36,6 +36,7 @@ Icon :: enum rune {
 	Chevron_Left = 0xe06e,
 	Info         = 0xe0f9,
 	Close        = 0xe1b2,
+	Map_Pin      = 0xe111,
 }
 
 @(private = "file")
