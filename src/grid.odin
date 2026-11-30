@@ -94,6 +94,7 @@ Grid :: struct {
 	home:        string, // absolute; "" if unknown
 	home_name:   string, // its own name, shown after its icon
 	browse:      Browse, // the folder view
+	paths:       Path_UI, // folder paths over the grid: the folder view's bar and the section headers
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -494,7 +495,7 @@ grid_open :: proc(v: ^Viewer, c: int) {
 
 // A click selects; a double click opens. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
-	if browse_click(v, x, y) || click_pinned(v, y) do return
+	if path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y) do return
 	c := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
 	if c < 0 do return
 	select(v, c)
@@ -669,7 +670,7 @@ render_grid :: proc(v: ^Viewer) {
 		b := f.blocks[bi]
 		y0, y1 := px(b.y - g.scroll, scale), px(b.y + b.h - g.scroll, scale)
 		if b.kind == .Header {
-			layout_header(v, b.index, y0, y1)
+			header_rule(v, b.index, y0)
 			continue
 		}
 		row := f.rows[b.index]
@@ -700,8 +701,7 @@ render_grid :: proc(v: ^Viewer) {
 			if c == cur do ring(v, x0, top, x1, y1, px(SELECTION_RING, scale))
 		}
 	}
-	if browsing(v) do layout_bar(v)
-	else do layout_pinned(v)
+	layout_paths(v)
 
 	ui.flush(&v.text, &v.r)
 	defer gfx.frame_end(&v.r)

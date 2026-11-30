@@ -5,7 +5,6 @@ import "core:math"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "core:unicode/utf8"
 import "clay"
 import "ui"
 
@@ -26,8 +25,6 @@ BAR_HEIGHT :: 44
 BAR_TEXT :: 14
 BAR_BUTTON :: 28 // height of the up button and the path segments
 BAR_BG :: clay.Color{0.08, 0.08, 0.08, 0.92}
-BAR_HOVER :: clay.Color{1, 1, 1, 0.1}
-BAR_SEPARATOR :: "›"
 TILE_CAPTION :: 50 // below a folder tile's cover: its name and photo count
 TILE_CAPTION_PAD :: 10
 TILE_NAME :: 14
@@ -39,21 +36,11 @@ TILE_STACK_INSET :: 8 // how much narrower each edge is than the one in front
 TILE_STACK_COLORS :: [2]ui.Color{{0.4, 0.4, 0.42, 1}, {0.26, 0.26, 0.28, 1}} // front, back
 ALL_FOLDERS :: "All folders" // the top level when several folders were opened
 
-// What the pointer is over in the bar, besides a path segment's index.
-BAR_NONE :: -1
-BAR_UP :: -2
-
 Folder :: struct {
 	dir:   string, // as the scanner stores it; a prefix of the paths of the folders inside
 	name:  string, // HOME_CRUMB for the home folder
 	first: int, // the first position in its subtree, whose photo is the cover
 	count: int, // photos in its subtree
-}
-
-// A path segment in the bar and the folder it goes to.
-Crumb :: struct {
-	dir:   string,
-	label: string, // HOME_CRUMB for the home folder
 }
 
 Browse :: struct {
@@ -64,20 +51,17 @@ Browse :: struct {
 	first:   int, // the level's own photos are positions first ..< first + count
 	count:   int,
 	sel:     int, // the selected folder tile; -1: the selection is the photo at v.cur
-	layer:   ui.Layer,
-	pointer: [2]f32, // points
-	hover:   int, // a segment's index, or BAR_UP or BAR_NONE
 }
 
 browse_init :: proc(v: ^Viewer) -> bool {
 	b := &v.grid.browse
 	b.on = v.opts.folder_view
-	b.sel, b.hover = -1, BAR_NONE
-	return ui.layer_init(&b.layer, &v.text)
+	b.sel = -1
+	return paths_init(v)
 }
 
 browse_destroy :: proc(v: ^Viewer) {
-	ui.layer_destroy(&v.grid.browse.layer)
+	paths_destroy(v)
 	delete(v.grid.browse.folders)
 }
 
@@ -144,18 +128,6 @@ browse_top :: proc(v: ^Viewer) -> string {
 	if len(g.roots) == 0 do return ""
 	for r in g.roots[1:] do if r.dir != g.roots[0].dir do return ""
 	return g.roots[0].dir
-}
-
-// The opened folder that dir is in, the innermost if they nest; -1 if none.
-@(private = "file")
-root_of :: proc(v: ^Viewer, dir: string) -> int {
-	g := &v.grid
-	best := -1
-	for r, i in g.roots {
-		if !under(dir, r.dir) do continue
-		if best < 0 || len(r.dir) > len(g.roots[best].dir) do best = i
-	}
-	return best
 }
 
 @(private = "file")
@@ -253,38 +225,35 @@ browse_build :: proc(v: ^Viewer, level: string, from := "") {
 
 // The path segments from the top to the level shown.
 browse_crumbs :: proc(v: ^Viewer) -> []Crumb {
-	g := &v.grid
-	b := &g.browse
+	b := &v.grid.browse
 	out := make([dynamic]Crumb, context.temp_allocator)
-	if browse_top(v) == "" do append(&out, Crumb{"", ALL_FOLDERS})
-	if b.level == "" do return out[:]
-	r := root_of(v, b.level)
-	if r < 0 {
-		append(&out, Crumb{b.level, b.level})
-		return out[:]
-	}
-	append(&out, Crumb{g.roots[r].dir, root_label(v, r)})
-	level := b.level
-	i := len(g.roots[r].dir)
-	for i < len(level) {
-		for i < len(level) && level[i] == filepath.SEPARATOR do i += 1
-		if i >= len(level) do break
-		end := strings.index_byte(level[i:], filepath.SEPARATOR)
-		end = len(level) if end < 0 else i + end
-		append(&out, Crumb{level[:end], level[i:end]})
-		i = end
-	}
+	if browse_top(v) == "" do append(&out, Crumb{label = ALL_FOLDERS, dir = "", go = true})
+	if b.level != "" do append(&out, ..path_crumbs(v, b.level))
 	return out[:]
 }
 
-// Goes to another folder, keeping the selection on the folder it came from
-// when going up.
-browse_go :: proc(v: ^Viewer, level: string) {
+// The folder above the one shown, if the view can go there.
+@(private = "file")
+browse_parent :: proc(v: ^Viewer) -> (string, bool) {
+	crumbs := browse_crumbs(v)
+	for i := len(crumbs) - 2; i >= 0; i -= 1 {
+		if crumbs[i].go do return crumbs[i].dir, true
+	}
+	return "", false
+}
+
+// Shows a folder in the folder view, turning it on if needed. Going up
+// keeps the selection on the folder it came from.
+browse_show :: proc(v: ^Viewer, level: string) {
 	g := &v.grid
 	b := &g.browse
-	if level == b.level do return
-	from := b.level
-	browse_build(v, level, from)
+	if v.list == nil do return
+	if !b.on {
+		b.on = true
+		b.built = false
+	}
+	if b.built && level == b.level do return
+	browse_build(v, level, b.level if b.built else "")
 	grid_relayout(v)
 	g.scroll, g.target, g.animating, g.coasting = 0, 0, false, false
 	scroll_to_selection(v, animate = false)
@@ -295,15 +264,14 @@ browse_go :: proc(v: ^Viewer, level: string) {
 
 // One level up; returns false at the top.
 browse_up :: proc(v: ^Viewer) -> bool {
-	crumbs := browse_crumbs(v)
-	if len(crumbs) < 2 do return false
-	browse_go(v, crumbs[len(crumbs) - 2].dir)
-	return true
+	dir, ok := browse_parent(v)
+	if ok do browse_show(v, dir)
+	return ok
 }
 
 // Opens a folder tile.
 browse_open :: proc(v: ^Viewer, tile: int) {
-	browse_go(v, v.grid.browse.folders[tile].dir)
+	browse_show(v, v.grid.browse.folders[tile].dir)
 }
 
 // Turns the folder view on or off. It opens at the folder holding the
@@ -311,7 +279,6 @@ browse_open :: proc(v: ^Viewer, tile: int) {
 toggle_browse :: proc(v: ^Viewer) {
 	b := &v.grid.browse
 	b.on = !b.on
-	b.hover = BAR_NONE
 	if b.on && v.list != nil && v.n > 0 {
 		browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 	} else {
@@ -338,72 +305,16 @@ browse_follow :: proc(v: ^Viewer) {
 	browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 }
 
-// ---- input ----
-
-// What the pointer is over in the bar's last layout.
-@(private = "file")
-bar_hit :: proc(v: ^Viewer, down: bool) -> int {
-	b := &v.grid.browse
-	if !browsing(v) || v.mode != .Grid do return BAR_NONE
-	ui.layer_pointer(&b.layer, b.pointer, down)
-	if clay.PointerOver(clay.ID("up")) do return BAR_UP
-	for i in 0 ..< len(browse_crumbs(v)) {
-		if clay.PointerOver(clay.ID("crumb", u32(i))) do return i
-	}
-	return BAR_NONE
-}
-
-browse_motion :: proc(v: ^Viewer, x, y: f32) {
-	b := &v.grid.browse
-	b.pointer = {x, y}
-	if h := bar_hit(v, false); h != b.hover {
-		b.hover = h
-		v.dirty = true
-	}
-}
-
-browse_leave :: proc(v: ^Viewer) {
-	if v.grid.browse.hover != BAR_NONE do v.dirty = true
-	v.grid.browse.hover = BAR_NONE
-}
-
-// A click at y in points. Returns whether the bar took it.
-browse_click :: proc(v: ^Viewer, x, y: f32) -> bool {
-	b := &v.grid.browse
-	if !browsing(v) || y >= BAR_HEIGHT do return false
-	b.pointer = {x, y}
-	switch hit := bar_hit(v, true); hit {
-	case BAR_NONE:
-	case BAR_UP:
-		browse_up(v)
-	case:
-		crumbs := browse_crumbs(v)
-		if hit < len(crumbs) do browse_go(v, crumbs[hit].dir)
-	}
-	return true
-}
-
 // ---- drawing ----
 
-@(private = "file")
-bar_text :: proc(size: u16, color: ui.Color, font := ui.Font.Medium) -> ^clay.TextElementConfig {
-	return clay.TextConfig({textColor = color, fontId = u16(font), fontSize = size, wrapMode = .None})
-}
-
-@(private = "file")
-bar_icon :: proc(i: ui.Icon, size: u16, color: ui.Color) {
-	buf, n := utf8.encode_rune(rune(i))
-	clay.TextDynamic(strings.clone(string(buf[:n]), context.temp_allocator), bar_text(size, color, .Icons))
-}
-
 // The bar over the top of the folder view: an up button, the path, and what
-// the folder holds.
+// the folder holds. Part of layout_paths.
 layout_bar :: proc(v: ^Viewer) {
 	g := &v.grid
 	b := &g.browse
-	t := &v.text
-	scale := v.pix_w / v.pts_w
+	p := &g.paths
 	crumbs := browse_crumbs(v)
+	_, has_up := browse_parent(v)
 
 	summary: string
 	{
@@ -413,84 +324,35 @@ layout_bar :: proc(v: ^Viewer) {
 		if b.count > 0 do append(&parts, fmt.tprintf("%d photo%s", b.count, "" if b.count == 1 else "s"))
 		summary = strings.join(parts[:], "  ·  ", context.temp_allocator)
 	}
+	avail := v.pts_w - 2 * GRID_PADDING - 8 - path_width(v, summary, 12, .Regular) - 24
+	if has_up do avail -= BAR_BUTTON + 8
 
-	// Leading segments that don't fit give way to "…".
-	measure :: proc(t: ^ui.Text, s: string, font: ui.Font, scale: f32) -> f32 {
-		return ui.width(t, s, BAR_TEXT * scale, font) / scale
-	}
-	seg_w :: proc(v: ^Viewer, c: Crumb, last: bool, scale: f32) -> f32 {
-		t := &v.text
-		label := v.grid.home_name if c.label == HOME_CRUMB else c.label
-		w := measure(t, label, .Semibold if last else .Medium, scale) + 20
-		if c.label == HOME_CRUMB do w += ui.icon_width(t, .Home, BAR_TEXT * scale) / scale + 6
-		return w + measure(t, BAR_SEPARATOR, .Medium, scale) + 4
-	}
-	avail := v.pts_w - 2 * GRID_PADDING - 8 - measure(t, summary, .Regular, scale) - 24
-	if len(crumbs) > 1 do avail -= BAR_BUTTON + 6
-	shown := 0
-	total: f32
-	for i := len(crumbs) - 1; i >= 0; i -= 1 {
-		w := seg_w(v, crumbs[i], i == len(crumbs) - 1, scale)
-		if i < len(crumbs) - 1 && total + w + 30 > avail do break
-		total += w
-		shown += 1
-	}
-	skip := len(crumbs) - shown
-
-	ui.layer_begin(&b.layer, v.pts_w, v.pts_h, scale, b.pointer, false)
 	if clay.UI()({
-		id = clay.ID("bar"),
+		floating = {attachTo = .Root, zIndex = 3},
 		layout = {
-			sizing = {clay.SizingGrow({}), clay.SizingFixed(BAR_HEIGHT)},
+			sizing = {clay.SizingFixed(v.pts_w), clay.SizingFixed(BAR_HEIGHT)},
 			padding = {left = GRID_PADDING, right = GRID_PADDING + 4},
-			childGap = 2,
+			childGap = 4,
 			childAlignment = {y = .Center},
 		},
 		backgroundColor = BAR_BG,
 		border = {color = CHROME_EDGE, width = {bottom = 1}},
 	}) {
-		if len(crumbs) > 1 {
+		if has_up {
+			id := clay.ID("up")
 			if clay.UI()({
-				id = clay.ID("up"),
+				id = id,
 				layout = {sizing = {clay.SizingFixed(BAR_BUTTON), clay.SizingFixed(BAR_BUTTON)}, childAlignment = {.Center, .Center}},
-				backgroundColor = BAR_HOVER if b.hover == BAR_UP else {},
+				backgroundColor = PATH_HOVER if p.hover == id.id else {},
 				cornerRadius = clay.CornerRadiusAll(BAR_BUTTON / 2),
 			}) {
-				bar_icon(.Chevron_Left, 18, ui.FG)
+				path_icon(.Chevron_Left, 18, ui.FG)
 			}
-			if clay.UI()({layout = {sizing = {width = clay.SizingFixed(6)}}}) {}
+			append(&p.hits, Path_Hit{id = id, up = true})
 		}
-		if skip > 0 {
-			clay.Text("…", bar_text(BAR_TEXT, ui.FAINT))
-			clay.Text("  " + BAR_SEPARATOR + "  ", bar_text(BAR_TEXT, ui.FAINT))
-		}
-		for i in skip ..< len(crumbs) {
-			c := crumbs[i]
-			last := i == len(crumbs) - 1
-			if clay.UI()({
-				id = clay.ID("crumb", u32(i)),
-				layout = {sizing = {height = clay.SizingFixed(BAR_BUTTON)}, padding = {left = 10, right = 10}, childGap = 6, childAlignment = {y = .Center}},
-				backgroundColor = BAR_HOVER if b.hover == i && !last else {},
-				cornerRadius = clay.CornerRadiusAll(6),
-			}) {
-				color := ui.FG if last || b.hover == i else ui.DIM
-				label := c.label
-				if label == HOME_CRUMB {
-					bar_icon(.Home, BAR_TEXT, color)
-					label = g.home_name
-				}
-				clay.TextDynamic(label, bar_text(BAR_TEXT, color, .Semibold if last else .Medium))
-			}
-			if !last do clay.Text(BAR_SEPARATOR, bar_text(BAR_TEXT, ui.FAINT))
-		}
+		layout_path(v, "bar", crumbs, BAR_TEXT, avail, BAR_BUTTON, live_last = false)
 		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
-		clay.TextDynamic(summary, bar_text(12, ui.DIM, .Regular))
-	}
-	ui.layer_end(&b.layer)
-	// The layout moved under a still pointer: hover follows it.
-	if h := bar_hit(v, false); h != b.hover {
-		b.hover = h
-		v.dirty = true
+		clay.TextDynamic(summary, path_text(12, ui.DIM, .Regular))
 	}
 }
 
