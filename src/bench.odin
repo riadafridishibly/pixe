@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:time"
+import "decode"
 import "library"
 
 // Thumbnail throughput: decode every JPEG at the smallest DCT scale that still
@@ -42,7 +43,7 @@ run_bench :: proc(opts: Options) -> bool {
 		loader_drain(&l, &batch)
 		for &r in batch {
 			if r.err != .None {
-				fmt.eprintfln("%v: %s", r.err, library.path(list, r.id, context.temp_allocator))
+				fmt.eprintfln("%s: %s %s", library.path(list, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
 				failed += 1
 			} else {
 				append(&times, r.decode_ms)

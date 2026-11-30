@@ -5,7 +5,10 @@ import "core:log"
 import "core:os"
 import "core:strings"
 import "core:time"
+import "core:math"
+import "core:path/filepath"
 import "anim"
+import "decode"
 import "gfx"
 import "library"
 import "platform"
@@ -34,6 +37,23 @@ SCAN_POLL_MS :: 33 // how often the loop wakes to check the scan and redraw its 
 Slot :: struct {
 	tex:    gfx.Texture, // nil handle when decoding failed
 	aspect: f32,
+	err:    decode.Error,
+	detail: string, // owned
+}
+
+@(private = "file")
+slot_destroy :: proc(v: ^Viewer, s: ^Slot) {
+	gfx.texture_destroy(&v.r, &s.tex)
+	delete(s.detail)
+	s.detail = ""
+}
+
+// One image to draw this frame: its position in the list, center x in NDC.
+@(private = "file")
+Draw :: struct {
+	pos:     int,
+	x:       f32,
+	opacity: f32,
 }
 
 Strip_State :: enum {
@@ -136,7 +156,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	defer {
 		loader_destroy(&v.loader)
-		for _, &s in v.slots do gfx.texture_destroy(&v.r, &s.tex)
+		for _, &s in v.slots do slot_destroy(&v, &s)
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
 
@@ -336,7 +356,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 	for id in v.slots do if abs(rel(v, pos_of(v, id))) > KEEP_RADIUS do append(&far, id)
 	for k in far {
 		_, s := delete_key(&v.slots, k)
-		gfx.texture_destroy(&v.r, &s.tex)
+		slot_destroy(v, &s)
 	}
 }
 
@@ -353,15 +373,20 @@ process_results :: proc(v: ^Viewer) {
 
 		if r.skipped do skipped = true
 		if r.skipped || abs(rel(v, pos_of(v, r.id))) > KEEP_RADIUS do continue
+		// Known sizes keep their shape in the strip; failed slots aren't retried.
+		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 		if r.err != .None {
-			log.warnf("%v: %s", r.err, path_of(v, r.id, context.temp_allocator))
-			v.slots[r.id] = {aspect = 1}
+			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
+			v.slots[r.id] = {aspect = aspect, err = r.err, detail = r.detail}
+			r.detail = ""
+			v.dirty = true
 			continue
 		}
 		t0 := time.tick_now()
 		tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 		if !ok {
-			v.slots[r.id] = {aspect = f32(r.src_w) / f32(r.src_h)} // don't retry
+			v.slots[r.id] = {aspect = aspect, err = .Gpu_Memory}
+			v.dirty = true
 			continue
 		}
 		v.slots[r.id] = {tex = tex, aspect = f32(r.src_w) / f32(r.src_h)}
@@ -552,12 +577,27 @@ render :: proc(v: ^Viewer) {
 		render_scan_screen(v)
 		return
 	}
-	defer gfx.frame_end(&v.r)
-	if !gfx.frame_begin(&v.r, CLEAR_COLOR) do return
+	draws: [2 * STRIP_SLOTS + 1]Draw
+	nd := strip_layout(v, &draws)
+	// Card text goes into the atlas before the pass starts.
+	for d in draws[:nd] do layout_failure(v, d)
+	ui.flush(&v.text, &v.r)
 
-	if (!v.strip_visible && v.side_fade == 0) || v.n < 2 {
-		draw_image(v, v.cur, 0)
+	defer gfx.frame_end(&v.r)
+	if !gfx.frame_begin(&v.r, CLEAR_COLOR) {
+		ui.discard(&v.text)
 		return
+	}
+	for d in draws[:nd] do draw_image(v, d)
+	ui.render(&v.text, &v.r, v.pix_w, v.pix_h)
+}
+
+// Which images are on screen, and where.
+@(private = "file")
+strip_layout :: proc(v: ^Viewer, out: ^[2 * STRIP_SLOTS + 1]Draw) -> int {
+	if (!v.strip_visible && v.side_fade == 0) || v.n < 2 {
+		out[0] = {v.cur, 0, 1}
+		return 1
 	}
 
 	N :: STRIP_SLOTS
@@ -585,9 +625,10 @@ render :: proc(v: ^Viewer) {
 		i := wrap(v, v.cur + r)
 		for d in drawn[:ndrawn] do if d == i do continue outer
 		drawn[ndrawn] = i
+		out[ndrawn] = {i, c, 1 if r == 0 else fade}
 		ndrawn += 1
-		draw_image(v, i, c, 1 if r == 0 else fade)
 	}
+	return ndrawn
 }
 
 @(private = "file")
@@ -606,10 +647,54 @@ render_scan_screen :: proc(v: ^Viewer) {
 }
 
 @(private = "file")
-draw_image :: proc(v: ^Viewer, pos: int, center_x: f32, opacity: f32 = 1) {
-	s, ok := v.slots[id_at(v, pos)]
-	if !ok || s.tex.handle == nil || opacity <= 0 do return
-	gfx.draw_quad(&v.r, s.tex, {center_x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2}, opacity)
+draw_image :: proc(v: ^Viewer, d: Draw) {
+	s, ok := v.slots[id_at(v, d.pos)]
+	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
+	gfx.draw_quad(&v.r, s.tex, {d.x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2}, d.opacity)
+}
+
+// A card in place of an image that couldn't be shown: what went wrong, the
+// decoder's own message, and the file name.
+@(private = "file")
+layout_failure :: proc(v: ^Viewer, d: Draw) {
+	s, ok := v.slots[id_at(v, d.pos)]
+	if !ok || s.err == .None || d.opacity <= 0 do return
+	scale := v.pix_w / v.pts_w
+	pt :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
+	fade :: proc(c: ui.Color, o: f32) -> ui.Color {return {c.r, c.g, c.b, c.a * o}}
+
+	cx := (d.x + 1) / 2 * v.pix_w
+	slot_w := ndc_width(v, s.aspect) / 2 * v.pix_w
+	w := min(slot_w, pt(560, scale))
+	pad := pt(24, scale)
+	inner := w - 2 * pad
+	name := filepath.base(path_of(v, id_at(v, d.pos), context.temp_allocator))
+
+	lines: [4]struct {
+		s:     string,
+		size:  f32,
+		color: ui.Color,
+	}
+	n := 0
+	lines[n] = {"Can't show this image", pt(20, scale), ui.FG}; n += 1
+	lines[n] = {decode.error_message(s.err), pt(16, scale), ui.DIM}; n += 1
+	if s.detail != "" {
+		sz := pt(14, scale)
+		lines[n] = {ui.fit_right(&v.text, s.detail, sz, inner), sz, ui.DIM}; n += 1
+	}
+	sz := pt(14, scale)
+	lines[n] = {ui.fit_left(&v.text, name, sz, inner), sz, ui.DIM}; n += 1
+
+	gap := pt(8, scale)
+	h := 2 * pad + gap * f32(n - 1)
+	for l in lines[:n] do h += ui.line_height(&v.text, l.size)
+	y := math.round(v.pix_h / 2 - h / 2)
+	ui.rect(&v.text, cx - w / 2, y, cx + w / 2, y + h, fade(ui.TRACK, d.opacity))
+	y += pad
+	for l in lines[:n] {
+		ui.text(&v.text, math.round(cx), y, l.s, l.size, fade(l.color, d.opacity), .Center)
+		y += ui.line_height(&v.text, l.size) + gap
+	}
 }
 
 // With --stats, reports frame pacing for each animation: frames that took
