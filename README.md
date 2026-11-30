@@ -128,6 +128,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
 | `↑` `k` / `↓` `j` | Pan when zoomed |
 | `Space` / `Backspace` | Next / previous image |
+| `Cmd` + `C` / `Cmd` + `Option` + `C` | Copy the image (decoded at full size, upright, with its color profile) / copy its path. Also buttons in the info drawer |
 | `i`, click (i) | Info drawer: file name, folder, size, date, type, color, and from the EXIF the camera, lens, exposure, date taken and location (open it in Google Maps, or copy the link). `Esc` closes it |
 | `Enter`, `Esc` / `q`, click Library | Back to the grid. `Esc` / `q` quit when there is no grid yet: while folders are still being read, or when only one image was opened |
 

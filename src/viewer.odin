@@ -416,6 +416,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, !v.raw_mode)
 		case .I:
 			chrome_toggle_info(v)
+		case .C:
+			// Cmd+C copies the image; Cmd+Option+C the path, as in Finder.
+			if ev.key.mod & {.LGUI, .RGUI} == {} do break
+			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
+			else do copy_image(v)
 		}
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})

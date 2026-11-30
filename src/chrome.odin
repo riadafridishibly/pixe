@@ -37,7 +37,7 @@ DRAWER_W :: 320
 DRAWER_PAD :: 20
 DRAWER_SLIDE :: 0.22 // seconds
 DRAWER_LABEL_W :: 104
-COPIED_SHOWN :: 1500 * time.Millisecond // how long Copy link reads "Copied"
+COPIED_SHOWN :: 1500 * time.Millisecond // how long a copy button reads "Copied" or "Can't copy"
 
 CHROME_BG :: clay.Color{0.08, 0.08, 0.09, 0.62}
 CHROME_HOVER :: clay.Color{0.2, 0.2, 0.21, 0.8}
@@ -55,6 +55,8 @@ Chrome_Hit :: enum u8 {
 	Close,
 	Maps,
 	Copy_Link,
+	Copy_Image,
+	Copy_Path,
 	Control, // a control that does nothing when clicked, like the lone RAW tag
 	Drawer,
 }
@@ -66,7 +68,9 @@ HIT_IDS := [Chrome_Hit]string {
 	.None    = "",
 	.Close   = "close",
 	.Maps      = "maps",
-	.Copy_Link = "copy_link",
+	.Copy_Link  = "copy_link",
+	.Copy_Image = "copy_image",
+	.Copy_Path  = "copy_path",
 	.Back    = "back",
 	.Jpeg    = "jpeg",
 	.Raw     = "raw",
@@ -85,7 +89,10 @@ Chrome :: struct {
 	moved_at:  time.Tick,
 	hover:     Chrome_Hit,
 	scroll:    [2]f32, // drawer scroll since the last layout, points
-	copied_at: time.Tick, // when Copy link was clicked; zero once "Copied" is gone
+	copy_job:  ^Copy_Job, // Copy image running
+	done_hit:  Chrome_Hit, // the copy button showing how its copy went
+	done_ok:   bool,
+	done_at:   time.Tick,
 	// The shown file's size and date, read when it changes.
 	stat_path: string,
 	stat:      library.Stat,
@@ -126,11 +133,18 @@ chrome_step :: proc(v: ^Viewer, dt: f32) {
 	if c.drawer < open do c.drawer = min(open, c.drawer + dt / DRAWER_SLIDE)
 	else if c.drawer > open do c.drawer = max(open, c.drawer - dt / DRAWER_SLIDE)
 	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
+	copy_poll(v)
 	// The idle loop wakes often enough for this to go back within 250 ms.
-	if c.copied_at != {} && time.tick_since(c.copied_at) >= COPIED_SHOWN {
-		c.copied_at = {}
+	if c.done_hit != .None && time.tick_since(c.done_at) >= COPIED_SHOWN {
+		c.done_hit = .None
 		v.dirty = true
 	}
+}
+
+// Shows "Copied" (or "Can't copy") on a copy button for a moment.
+chrome_copy_done :: proc(v: ^Viewer, hit: Chrome_Hit, ok: bool) {
+	v.chrome.done_hit, v.chrome.done_ok, v.chrome.done_at = hit, ok, time.tick_now()
+	v.dirty = true
 }
 
 // What the pointer is over in the last layout. Controls fading in or out
@@ -187,11 +201,15 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 		url := maps_url(s.exif.lat, s.exif.lon)
 		if hit == .Maps {
 			if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
-		} else if SDL.SetClipboardText(url) {
-			c.copied_at = time.tick_now()
 		} else {
-			log.warnf("can't copy to the clipboard: %s", SDL.GetError())
+			ok = SDL.SetClipboardText(url)
+			if !ok do log.warnf("can't copy to the clipboard: %s", SDL.GetError())
+			chrome_copy_done(v, .Copy_Link, ok)
 		}
+	case .Copy_Image:
+		copy_image(v)
+	case .Copy_Path:
+		copy_path(v)
 	case .Control, .Drawer:
 	}
 	v.dirty = true
@@ -491,6 +509,10 @@ layout_info :: proc(v: ^Viewer, a: f32) {
 
 	clay.TextDynamic(fit(t, name, 16, .Semibold, scale, false), text_cfg(16, fade(ui.FG, a), .Semibold))
 	clay.TextDynamic(fit(t, dir, 13, .Regular, scale, true), text_cfg(13, fade(ui.DIM, a), .Regular))
+	if clay.UI()({layout = {padding = {top = 10}, childGap = 8}}) {
+		copy_button(v, "copy_image", .Copy_Image, "Copy image", a)
+		copy_button(v, "copy_path", .Copy_Path, "Copy path", a)
+	}
 	rule(a)
 
 	rows: [dynamic]Info_Row
@@ -592,10 +614,26 @@ layout_camera :: proc(v: ^Viewer, e: ^decode.Exif, a: f32) {
 	if !e.has_gps do return
 	coords := fmt.tprintf("%.5f° %s, %.5f° %s", abs(e.lat), "N" if e.lat >= 0 else "S", abs(e.lon), "E" if e.lon >= 0 else "W")
 	layout_rows([]Info_Row{{"Location", coords}}, a)
-	copied := v.chrome.copied_at != {}
 	if clay.UI()({layout = {padding = {top = 6}, childGap = 8}}) {
 		link_button(v, "maps", .Maps, .Map_Pin, "Google Maps", a)
-		link_button(v, "copy_link", .Copy_Link, .Check if copied else .Copy, "Copied" if copied else "Copy link", a)
+		copy_button(v, "copy_link", .Copy_Link, "Copy link", a)
+	}
+}
+
+// A copy button: "Copying…" while an image copy runs, then "Copied" or
+// "Can't copy" for a moment.
+@(private = "file")
+copy_button :: proc(v: ^Viewer, id: string, hit: Chrome_Hit, label: string, a: f32) {
+	c := &v.chrome
+	switch {
+	case hit == .Copy_Image && c.copy_job != nil:
+		link_button(v, id, hit, .Copy, "Copying…", a)
+	case c.done_hit == hit && c.done_ok:
+		link_button(v, id, hit, .Check, "Copied", a)
+	case c.done_hit == hit:
+		link_button(v, id, hit, .Close, "Can't copy", a)
+	case:
+		link_button(v, id, hit, .Copy, label, a)
 	}
 }
 
