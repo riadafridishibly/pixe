@@ -23,8 +23,15 @@ List :: struct {
 }
 
 Entry :: struct {
-	dir:  u32,
-	name: string,
+	dir:   u32,
+	name:  string,
+	using stat: Stat,
+}
+
+// What the disk cache checks to tell whether a file changed since it was read.
+Stat :: struct {
+	size:  i64, // bytes
+	mtime: i64, // nanoseconds since 1970
 }
 
 list_init :: proc(l: ^List) {
@@ -44,8 +51,8 @@ list_add_dir :: proc(l: ^List, dir: string) -> u32 {
 	return u32(len(l.dirs) - 1)
 }
 
-list_add :: proc(l: ^List, dir: u32, name: string) -> int {
-	append(&l.entries, Entry{dir, strings.clone(name, virtual.arena_allocator(&l.arena))})
+list_add :: proc(l: ^List, dir: u32, name: string, stat: Stat) -> int {
+	append(&l.entries, Entry{dir, strings.clone(name, virtual.arena_allocator(&l.arena)), stat})
 	return len(l.entries) - 1
 }
 

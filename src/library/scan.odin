@@ -8,8 +8,9 @@ import "core:thread"
 import "core:time"
 
 // Walks the inputs on a few threads while the window is already up. Workers
-// pull folders from a shared stack, read each one without stat-ing files
-// (the entry type comes from readdir), and add matching names to the list.
+// pull folders from a shared stack, read each one along with the size and
+// modification time of its files (one bulk call per batch on macOS, a stat
+// per image elsewhere), and add matching names to the list.
 // When the walk is over, the coordinator thread sorts the list.
 
 RECENT :: 8 // folders with images, newest last, shown on the progress screen
@@ -46,6 +47,14 @@ Dir_Job :: struct {
 	recursive:  bool,
 	dir_id:     int, // already in the list, or -1 to add it on the first image
 	skip_start: bool,
+	found:      bool, // reached by the walk, not given as an argument
+}
+
+// An image found in a folder; the name is in the temp allocator.
+@(private)
+Found :: struct {
+	name: string,
+	stat: Stat,
 }
 
 @(private)
@@ -79,14 +88,14 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 	if len(args) == 1 && !os.is_directory(args[0]) && is_supported(args[0]) {
 		dir, name := filepath.split(args[0])
 		id := list_add_dir(&s.list, clean_dir(dir))
-		s.start_id = list_add(&s.list, id, name)
+		s.start_id = list_add(&s.list, id, name, stat_file(args[0]))
 		s.skip_name = s.list.entries[s.start_id].name
-		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), false, int(id), true})
+		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), false, int(id), true, false})
 	} else {
 		file_dirs := make(map[string]u32, allocator = context.temp_allocator)
 		for arg in args {
 			if os.is_directory(arg) {
-				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), recursive, -1, false})
+				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), recursive, -1, false, false})
 			} else if is_supported(arg) {
 				dir, name := filepath.split(arg)
 				dir = clean_dir(dir)
@@ -95,7 +104,7 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 					id = list_add_dir(&s.list, dir)
 					file_dirs[dir] = id
 				}
-				list_add(&s.list, id, name)
+				list_add(&s.list, id, name, stat_file(arg))
 			}
 		}
 	}
@@ -145,6 +154,40 @@ scan_progress :: proc(s: ^Scanner, allocator := context.temp_allocator) -> (p: P
 	return
 }
 
+@(private = "file")
+stat_file :: proc(path: string) -> Stat {
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil do return {}
+	return {fi.size, time.to_unix_nanoseconds(fi.modification_time)}
+}
+
+// Cache folders (pixe's own thumbnails among them) carry this file, from
+// https://bford.info/cachedir/. The walk leaves out a folder that has one,
+// with everything under it, unless the folder was given as an argument.
+CACHE_TAG :: "CACHEDIR.TAG"
+CACHE_TAG_SIGNATURE :: "Signature: 8a477f597d28d172789f06886806bc55"
+
+// Whether a regular file `name` in the job's folder marks it as a cache that
+// the walk should leave out.
+@(private)
+is_cache_tag :: proc(job: Dir_Job, name: string) -> bool {
+	if !job.found || name != CACHE_TAG do return false
+	f, err := os.open(join(job.path, name, context.temp_allocator))
+	if err != nil do return false
+	defer os.close(f)
+	buf: [len(CACHE_TAG_SIGNATURE)]u8
+	n, _ := os.read(f, buf[:])
+	return string(buf[:n]) == CACHE_TAG_SIGNATURE
+}
+
+// Drops what read_dir collected for a folder that turned out to be a cache.
+@(private)
+drop_folder :: proc(names: ^[dynamic]Found, subdirs: ^[dynamic]string) {
+	clear(names)
+	for sd in subdirs do delete(sd)
+	clear(subdirs)
+}
+
 // "" -> ".", and no trailing separator except for a root ("/", `C:\`).
 clean_dir :: proc(dir: string) -> string {
 	d := dir
@@ -179,7 +222,8 @@ coordinate :: proc(s: ^Scanner) {
 
 @(private = "file")
 work :: proc(s: ^Scanner) {
-	names, subdirs: [dynamic]string
+	names: [dynamic]Found
+	subdirs: [dynamic]string
 	defer delete(names)
 	defer delete(subdirs)
 	for {
@@ -206,10 +250,10 @@ work :: proc(s: ^Scanner) {
 		s.dirs_read += 1
 		s.files += files
 		if !ok do s.errors += 1
-		for sd in subdirs do append(&s.queue, Dir_Job{sd, true, -1, false})
+		for sd in subdirs do append(&s.queue, Dir_Job{sd, true, -1, false, true})
 		if len(names) > 0 {
 			dir := u32(job.dir_id) if job.dir_id >= 0 else list_add_dir(&s.list, job.path)
-			for n in names do list_add(&s.list, dir, n)
+			for n in names do list_add(&s.list, dir, n.name, n.stat)
 			s.recent[s.nrecent % RECENT] = {dir, len(names)}
 			s.nrecent += 1
 		}

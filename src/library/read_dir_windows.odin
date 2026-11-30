@@ -4,11 +4,12 @@ package library
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // Same contract as the POSIX version. FindNextFile already returns the type,
-// so core:os's iterator costs no extra syscalls here.
+// size and time, so core:os's iterator costs no extra syscalls here.
 @(private)
-read_dir :: proc(s: ^Scanner, job: Dir_Job, names, subdirs: ^[dynamic]string) -> (files: int, ok: bool) {
+read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[dynamic]string) -> (files: int, ok: bool) {
 	f, err := os.open(job.path)
 	if err != nil do return 0, false
 	defer os.close(f)
@@ -22,9 +23,14 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names, subdirs: ^[dynamic]string) ->
 		case .Directory:
 			if job.recursive do append(subdirs, join(job.path, fi.name))
 		case .Regular:
+			if is_cache_tag(job, fi.name) {
+				drop_folder(names, subdirs)
+				return 0, true
+			}
 			files += 1
 			if is_supported(fi.name) && !(job.skip_start && fi.name == s.skip_name) {
-				append(names, strings.clone(fi.name, context.temp_allocator))
+				stat := Stat{fi.size, time.to_unix_nanoseconds(fi.modification_time)}
+				append(names, Found{strings.clone(fi.name, context.temp_allocator), stat})
 			}
 		}
 	}

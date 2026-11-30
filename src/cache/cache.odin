@@ -1,0 +1,469 @@
+// Remembers what was learned about each image between launches: its size and
+// EXIF orientation, from the header or a decode, and a small JPEG thumbnail.
+//
+// Rows live in SQLite (metadata.sqlite3 in the cache folder), keyed by folder
+// and file name, and are used only while the file's size and modification
+// time still match what the scan found. Thumbnails are files,
+// thumbs/<folder id>/<hash of the name>.jpg, in sRGB, `thumb_px` on the
+// short side, in the original orientation (the row has the EXIF one).
+//
+// At launch, load() reads the rows of every folder in the list, so the grid
+// has the shapes of known images before its first layout. Writes go to one
+// writer thread, which batches them into transactions. Folders are the unit
+// of eviction: each records the last launch that showed it, and once
+// thumbnails take more than `limit` bytes, the folders unused the longest
+// are dropped, rows and files, down to 90% of it. Folders shown in this
+// launch are never dropped, so one library larger than the limit can go
+// over it.
+//
+// The cache folder holds a CACHEDIR.TAG, so a scan that walks into it (say,
+// of the home folder) leaves it out, and backup tools can skip it. Opened on
+// purpose, its images can be browsed, but nothing about them is stored.
+package cache
+
+import "base:runtime"
+import "core:fmt"
+import "core:hash"
+import "core:log"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "../library"
+
+SCHEMA_VERSION :: 1
+
+Options :: struct {
+	dir:      string, // the cache folder
+	thumb_px: int, // short side of stored thumbnails
+	quality:  int, // JPEG quality of stored thumbnails
+	limit:    i64, // bytes of thumbnails before old folders are dropped
+	stats:    bool,
+}
+
+Meta :: struct {
+	w, h:        i32, // as stored, before orientation; 0 when the header couldn't be read
+	orientation: u8, // EXIF, 1-8
+}
+
+Cache :: struct {
+	opts:     Options,
+	db:       Db,
+	session:  i64, // unix seconds at launch
+	list:     ^library.List,
+
+	// By entry id, from load().
+	known:    []bool, // a row matched the file at launch; read-only after load
+	meta:     []Meta, // valid where known, or where thumb is set
+	thumb:    []u8, // atomic; 1 when a current thumbnail file exists
+	// By list folder.
+	dir_ids:  []i64, // row id in dirs
+	dir_made: []u8, // atomic; 1 once its thumbnail folder exists
+
+	writer:   ^thread.Thread,
+	mutex:    sync.Mutex,
+	cond:     sync.Cond,
+	queue:    [dynamic]Op,
+	quitting: bool, // under mutex
+	bytes:    i64, // thumbnail bytes on disk; writer thread only
+}
+
+@(private)
+Op :: struct {
+	kind:  enum u8 {
+		Meta, // from the header pass
+		Thumb, // a thumbnail was written
+		Drop, // a thumbnail file turned out to be missing or damaged
+	},
+	id:    int,
+	meta:  Meta,
+	bytes: int,
+}
+
+// ~/Library/Caches/pixe on macOS, $XDG_CACHE_HOME/pixe or ~/.cache/pixe on
+// Linux, %LOCALAPPDATA%\pixe on Windows.
+default_dir :: proc(allocator := context.allocator) -> (string, bool) {
+	base, err := os.user_cache_dir(context.temp_allocator)
+	if err != nil do return "", false
+	return sub(base, "pixe", allocator), true
+}
+
+// Deletes what the cache stores in `dir`, leaving anything else there.
+clean :: proc(dir: string) -> bool {
+	ok := true
+	for name in ([]string{"metadata.sqlite3", "metadata.sqlite3-wal", "metadata.sqlite3-shm", library.CACHE_TAG}) {
+		p := sub(dir, name, context.temp_allocator)
+		if os.exists(p) && os.remove(p) != nil do ok = false
+	}
+	thumbs := sub(dir, "thumbs", context.temp_allocator)
+	if os.exists(thumbs) && os.remove_all(thumbs) != nil do ok = false
+	return ok
+}
+
+// Opens or creates the cache in opts.dir. Returns nil, after logging why,
+// when it can't be used; the viewer then runs without it.
+open :: proc(opts: Options) -> ^Cache {
+	root, aerr := os.get_absolute_path(opts.dir, context.temp_allocator)
+	if aerr != nil do root = opts.dir
+	if err := os.make_directory_all(sub(root, "thumbs", context.temp_allocator)); err != nil && err != .Exist {
+		log.warnf("cache: can't create %s: %v", root, err)
+		return nil
+	}
+	tag := sub(root, library.CACHE_TAG, context.temp_allocator)
+	if !os.exists(tag) {
+		text := library.CACHE_TAG_SIGNATURE + "\n# This folder is pixe's thumbnail cache; pixe --clean-cache deletes it.\n# For information about cache directory tags, see https://bford.info/cachedir/\n"
+		_ = os.write_entire_file(tag, transmute([]u8)string(text))
+	}
+	path := sub(root, "metadata.sqlite3", context.temp_allocator)
+	db: Db
+	if sqlite3_open_v2(strings.clone_to_cstring(path, context.temp_allocator), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) != SQLITE_OK {
+		log.warnf("cache: can't open %s: %s", path, errmsg(db))
+		sqlite3_close_v2(db)
+		return nil
+	}
+	// Another pixe may be writing too.
+	sqlite3_busy_timeout(db, 2000)
+	if !setup(db, root) {
+		log.warnf("cache: can't set up %s: %s", path, errmsg(db))
+		sqlite3_close_v2(db)
+		return nil
+	}
+	c := new(Cache)
+	c.opts = opts
+	c.opts.dir = strings.clone(root)
+	c.db = db
+	c.session = time.to_unix_seconds(time.now())
+	return c
+}
+
+@(private = "file")
+sub :: proc(dir, name: string, allocator: runtime.Allocator) -> string {
+	p, _ := filepath.join({dir, name}, allocator)
+	return p
+}
+
+@(private = "file")
+setup :: proc(db: Db, dir: string) -> bool {
+	// WAL without a sync per commit: a crash can lose the last writes, which
+	// are only a cache, but never corrupts the file.
+	if !exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;") do return false
+	version: i64 = -1
+	if s := prepare(db, "PRAGMA user_version"); s != nil {
+		if sqlite3_step(s) == SQLITE_ROW do version = column_int(s, 0)
+		sqlite3_finalize(s)
+	}
+	if version == SCHEMA_VERSION do return true
+	// New, or made by another version: start over.
+	if version != 0 {
+		log.infof("cache: schema %d is not %d, clearing it", version, SCHEMA_VERSION)
+		_ = os.remove_all(sub(dir, "thumbs", context.temp_allocator))
+		_ = os.make_directory_all(sub(dir, "thumbs", context.temp_allocator))
+	}
+	return exec(db, fmt.ctprintf(`
+		BEGIN;
+		DROP TABLE IF EXISTS images;
+		DROP TABLE IF EXISTS dirs;
+		CREATE TABLE dirs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			path TEXT NOT NULL UNIQUE,
+			used INTEGER NOT NULL -- unix seconds, the last launch that showed it
+		);
+		CREATE TABLE images (
+			dir INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			mtime INTEGER NOT NULL, -- nanoseconds
+			width INTEGER NOT NULL, -- as stored; 0 when the header couldn't be read
+			height INTEGER NOT NULL,
+			orientation INTEGER NOT NULL,
+			thumb_px INTEGER NOT NULL DEFAULT 0, -- short side of the thumbnail file; 0 when there is none
+			thumb_bytes INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (dir, name)
+		) WITHOUT ROWID;
+		PRAGMA user_version = %d;
+		COMMIT;`, SCHEMA_VERSION))
+}
+
+// Matches the rows for every folder in `list` against its entries and starts
+// the writer. Call once, after the scan.
+load :: proc(c: ^Cache, list: ^library.List) {
+	t0 := time.tick_now()
+	c.list = list
+	n := len(list.entries)
+	c.known = make([]bool, n)
+	c.meta = make([]Meta, n)
+	c.thumb = make([]u8, n)
+	c.dir_ids = make([]i64, len(list.dirs))
+	c.dir_made = make([]u8, len(list.dirs))
+
+	exec(c.db, "BEGIN")
+	if s := prepare(c.db, "INSERT INTO dirs (path, used) VALUES (?1, ?2) ON CONFLICT (path) DO UPDATE SET used = excluded.used RETURNING id"); s != nil {
+		for dir, d in list.dirs {
+			abs, err := os.get_absolute_path(dir, context.temp_allocator)
+			if err != nil do abs = dir
+			// The cache's own files get no rows: a folder with id 0 is never written.
+			if is_inside(abs, c.opts.dir) do continue
+			bind(s, abs, c.session)
+			if sqlite3_step(s) == SQLITE_ROW do c.dir_ids[d] = column_int(s, 0)
+			for sqlite3_step(s) == SQLITE_ROW {}
+		}
+		sqlite3_finalize(s)
+	}
+	exec(c.db, "COMMIT")
+
+	// Positions are sorted by folder, then by name in byte order, which is
+	// the order SQLite's default collation returns the rows in, so each
+	// folder is one merge of two sorted lists.
+	matched, thumbs := 0, 0
+	if s := prepare(c.db, "SELECT name, size, mtime, width, height, orientation, thumb_px FROM images WHERE dir = ?1 ORDER BY name"); s != nil {
+		count := len(list.order)
+		for p := 0; p < count; {
+			d := list.entries[list.order[p]].dir
+			end := p
+			for end < count && list.entries[list.order[end]].dir == d do end += 1
+			if c.dir_ids[d] != 0 {
+				bind(s, c.dir_ids[d])
+				i := p
+				rows: for sqlite3_step(s) == SQLITE_ROW {
+					name := column_text(s, 0)
+					for list.entries[list.order[i]].name < name {
+						i += 1
+						if i == end do break rows
+					}
+					id := int(list.order[i])
+					e := list.entries[id]
+					if e.name != name do continue
+					i += 1
+					if column_int(s, 1) == e.size && column_int(s, 2) == e.mtime {
+						c.known[id] = true
+						c.meta[id] = {i32(column_int(s, 3)), i32(column_int(s, 4)), u8(column_int(s, 5))}
+						matched += 1
+						if column_int(s, 6) == i64(c.opts.thumb_px) {
+							c.thumb[id] = 1
+							thumbs += 1
+						}
+					}
+					if i == end do break
+				}
+			}
+			p = end
+		}
+		sqlite3_finalize(s)
+	}
+	if c.opts.stats {
+		fmt.eprintfln("cache load %.1f ms: %d of %d images known, %d thumbnails",
+			time.duration_milliseconds(time.tick_since(t0)), matched, n, thumbs)
+	}
+	c.writer = thread.create_and_start_with_poly_data(c, write_loop)
+}
+
+// Whether `path` is `dir` or under it; both absolute.
+@(private = "file")
+is_inside :: proc(path, dir: string) -> bool {
+	if !strings.has_prefix(path, dir) do return false
+	return len(path) == len(dir) || path[len(dir)] == filepath.SEPARATOR || strings.has_suffix(dir, filepath.SEPARATOR_STRING)
+}
+
+// Finishes the queued writes and closes the database.
+close :: proc(c: ^Cache) {
+	if c == nil do return
+	if c.writer != nil {
+		sync.mutex_lock(&c.mutex)
+		c.quitting = true
+		sync.cond_broadcast(&c.cond)
+		sync.mutex_unlock(&c.mutex)
+		thread.join(c.writer)
+		thread.destroy(c.writer)
+	}
+	sqlite3_close_v2(c.db)
+	delete(c.known)
+	delete(c.meta)
+	delete(c.thumb)
+	delete(c.dir_ids)
+	delete(c.dir_made)
+	delete(c.queue)
+	delete(c.opts.dir)
+	free(c)
+}
+
+// Records a header read by the header pass; w = h = 0 records that it couldn't
+// be read, so it isn't tried again until the file changes. Thread-safe.
+put_meta :: proc(c: ^Cache, id: int, m: Meta) {
+	if c.dir_ids[c.list.entries[id].dir] == 0 do return
+	push(c, {kind = .Meta, id = id, meta = m})
+}
+
+// The stored thumbnail of entry `id`, if there is a current one: its path
+// (in `allocator`) and the original's size and orientation. Thread-safe.
+thumb_lookup :: proc(c: ^Cache, id: int, allocator := context.allocator) -> (path: string, m: Meta, ok: bool) {
+	if sync.atomic_load_explicit(&c.thumb[id], .Acquire) == 0 do return
+	return thumb_path(c, id, allocator), c.meta[id], true
+}
+
+// Stores `jpeg` as the thumbnail of entry `id`, whose original is described
+// by `m`. Thread-safe; called from the decode workers, which write the file
+// themselves so that writes run in parallel.
+thumb_store :: proc(c: ^Cache, id: int, m: Meta, jpeg: []u8) -> bool {
+	d := c.list.entries[id].dir
+	if c.dir_ids[d] == 0 do return false // its folder has no row
+	if sync.atomic_load(&c.dir_made[d]) == 0 {
+		dir := fmt.tprintf("%s/thumbs/%d", c.opts.dir, c.dir_ids[d])
+		if err := os.make_directory_all(dir); err != nil && err != .Exist {
+			log.warnf("cache: can't create %s: %v", dir, err)
+			return false
+		}
+		sync.atomic_store(&c.dir_made[d], 1)
+	}
+	path := thumb_path(c, id, context.temp_allocator)
+	// Written whole under another name first, so a reader never sees half a file.
+	tmp := fmt.tprintf("%s.%d.tmp", path, sync.current_thread_id())
+	if err := os.write_entire_file(tmp, jpeg); err != nil {
+		log.warnf("cache: can't write %s: %v", tmp, err)
+		_ = os.remove(tmp)
+		return false
+	}
+	if os.rename(tmp, path) != nil {
+		_ = os.remove(tmp)
+		return false
+	}
+	c.meta[id] = m
+	sync.atomic_store_explicit(&c.thumb[id], 1, .Release)
+	push(c, {kind = .Thumb, id = id, meta = m, bytes = len(jpeg)})
+	return true
+}
+
+// Forgets a stored thumbnail that couldn't be read. Thread-safe.
+thumb_forget :: proc(c: ^Cache, id: int) {
+	sync.atomic_store(&c.thumb[id], 0)
+	push(c, {kind = .Drop, id = id})
+}
+
+@(private = "file")
+thumb_path :: proc(c: ^Cache, id: int, allocator := context.allocator) -> string {
+	e := c.list.entries[id]
+	return fmt.aprintf("%s/thumbs/%d/%016x.jpg", c.opts.dir, c.dir_ids[e.dir], hash.fnv64a(transmute([]u8)e.name), allocator = allocator)
+}
+
+@(private = "file")
+push :: proc(c: ^Cache, op: Op) {
+	sync.guard(&c.mutex)
+	append(&c.queue, op)
+	sync.cond_signal(&c.cond)
+}
+
+@(private = "file")
+write_loop :: proc(c: ^Cache) {
+	put_meta := prepare(c.db, `
+		INSERT INTO images (dir, name, size, mtime, width, height, orientation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+		ON CONFLICT (dir, name) DO UPDATE SET
+			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
+			orientation = excluded.orientation, thumb_px = 0, thumb_bytes = 0
+		WHERE size != excluded.size OR mtime != excluded.mtime`) // a thumbnail stored meanwhile stays
+	put_thumb := prepare(c.db, `
+		INSERT INTO images (dir, name, size, mtime, width, height, orientation, thumb_px, thumb_bytes)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+		ON CONFLICT (dir, name) DO UPDATE SET
+			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
+			orientation = excluded.orientation, thumb_px = excluded.thumb_px, thumb_bytes = excluded.thumb_bytes`)
+	drop := prepare(c.db, "UPDATE images SET thumb_px = 0, thumb_bytes = 0 WHERE dir = ?1 AND name = ?2")
+	defer {
+		sqlite3_finalize(put_meta)
+		sqlite3_finalize(put_thumb)
+		sqlite3_finalize(drop)
+	}
+	if s := prepare(c.db, "SELECT total(thumb_bytes) FROM images"); s != nil {
+		if sqlite3_step(s) == SQLITE_ROW do c.bytes = column_int(s, 0)
+		sqlite3_finalize(s)
+	}
+	prune(c)
+
+	batch: [dynamic]Op
+	defer delete(batch)
+	for {
+		sync.mutex_lock(&c.mutex)
+		for len(c.queue) == 0 && !c.quitting do sync.cond_wait(&c.cond, &c.mutex)
+		batch, c.queue = c.queue, batch
+		quit := c.quitting
+		sync.mutex_unlock(&c.mutex)
+		if len(batch) > 0 {
+			exec(c.db, "BEGIN")
+			for op in batch {
+				e := c.list.entries[op.id]
+				dir := c.dir_ids[e.dir]
+				m := op.meta
+				switch op.kind {
+				case .Meta:
+					run(put_meta, dir, e.name, e.size, e.mtime, int(m.w), int(m.h), int(m.orientation))
+				case .Thumb:
+					run(put_thumb, dir, e.name, e.size, e.mtime, int(m.w), int(m.h), int(m.orientation), c.opts.thumb_px, op.bytes)
+					c.bytes += i64(op.bytes)
+				case .Drop:
+					run(drop, dir, e.name)
+				}
+			}
+			if !exec(c.db, "COMMIT") {
+				log.warnf("cache: write failed: %s", errmsg(c.db))
+				exec(c.db, "ROLLBACK")
+			}
+			clear(&batch)
+			prune(c)
+		}
+		if quit do break
+	}
+}
+
+// Drops the folders unused the longest until thumbnails fit in 90% of the
+// limit, never one shown in this launch.
+@(private = "file")
+prune :: proc(c: ^Cache) {
+	if c.bytes <= c.opts.limit do return
+	t0 := time.tick_now()
+	target := c.opts.limit / 10 * 9
+	Old :: struct {
+		id:    i64,
+		bytes: i64,
+	}
+	old := make([dynamic]Old, context.temp_allocator)
+	left := c.bytes
+	if s := prepare(c.db, `
+		SELECT d.id, total(i.thumb_bytes) FROM dirs d LEFT JOIN images i ON i.dir = d.id
+		WHERE d.used < ?1 GROUP BY d.id ORDER BY d.used`); s != nil {
+		bind(s, c.session)
+		for left > target && sqlite3_step(s) == SQLITE_ROW {
+			o := Old{column_int(s, 0), column_int(s, 1)}
+			append(&old, o)
+			left -= o.bytes
+		}
+		sqlite3_finalize(s)
+	}
+	if len(old) == 0 do return
+	del_images := prepare(c.db, "DELETE FROM images WHERE dir = ?1")
+	del_dir := prepare(c.db, "DELETE FROM dirs WHERE id = ?1")
+	defer {
+		sqlite3_finalize(del_images)
+		sqlite3_finalize(del_dir)
+	}
+	exec(c.db, "BEGIN")
+	for o in old {
+		run(del_images, o.id)
+		run(del_dir, o.id)
+	}
+	if !exec(c.db, "COMMIT") {
+		log.warnf("cache: prune failed: %s", errmsg(c.db))
+		exec(c.db, "ROLLBACK")
+		return
+	}
+	// Files go after the rows, so a row never points at a deleted file.
+	freed: i64
+	for o in old {
+		_ = os.remove_all(fmt.tprintf("%s/thumbs/%d", c.opts.dir, o.id))
+		freed += o.bytes
+	}
+	c.bytes -= freed
+	if c.opts.stats {
+		fmt.eprintfln("cache prune %.0f ms: %d folders, %.1f MB freed, %.1f MB left",
+			time.duration_milliseconds(time.tick_since(t0)), len(old), f64(freed) / (1 << 20), f64(c.bytes) / (1 << 20))
+	}
+}

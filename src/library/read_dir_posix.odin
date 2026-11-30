@@ -1,15 +1,17 @@
-#+build !windows
+#+build linux, freebsd, openbsd, netbsd
 package library
 
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 
-// Lists one folder. Image names go to `names` (temp allocator), subfolders to
+// Lists one folder. Images go to `names` (temp allocator), subfolders to
 // `subdirs` as owned full paths when the job is recursive. The type comes from
-// readdir; only symlinks and filesystems that don't report types get a stat.
+// readdir; images get a stat for their size and time, and so do symlinks and
+// entries on filesystems that don't report types. A cache folder the walk
+// came across (is_cache_tag) gives nothing.
 @(private)
-read_dir :: proc(s: ^Scanner, job: Dir_Job, names, subdirs: ^[dynamic]string) -> (files: int, ok: bool) {
+read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[dynamic]string) -> (files: int, ok: bool) {
 	d := posix.opendir(strings.clone_to_cstring(job.path, context.temp_allocator))
 	if d == nil do return 0, false
 	defer posix.closedir(d)
@@ -48,9 +50,16 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names, subdirs: ^[dynamic]string) ->
 		case .DIR:
 			if job.recursive do append(subdirs, join(job.path, name))
 		case .REG:
+			if is_cache_tag(job, name) {
+				drop_folder(names, subdirs)
+				return 0, true
+			}
 			files += 1
 			if is_supported(name) && !(job.skip_start && name == s.skip_name) {
-				append(names, strings.clone(name, context.temp_allocator))
+				// Followed for links, so it describes the image itself.
+				if posix.fstatat(posix.dirfd(d), cname, &st, {}) != .OK do continue
+				stat := Stat{i64(st.st_size), i64(st.st_mtim.tv_sec) * 1e9 + i64(st.st_mtim.tv_nsec)}
+				append(names, Found{strings.clone(name, context.temp_allocator), stat})
 			}
 		}
 	}
