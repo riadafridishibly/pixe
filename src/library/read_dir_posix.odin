@@ -23,19 +23,25 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names, subdirs: ^[dynamic]string) ->
 		if len(name) == 0 || name[0] == '.' do continue
 
 		type := e.d_type
-		if type == .LNK && !is_supported(name) do continue // links to folders are not followed
-		if type == .LNK || type == .UNKNOWN {
-			st: posix.stat_t
-			flags := posix.AT_Flags{} if type == .LNK else {.SYMLINK_NOFOLLOW}
-			if posix.fstatat(posix.dirfd(d), cname, &st, flags) != .OK do continue
+		st: posix.stat_t
+		if type == .UNKNOWN {
+			if posix.fstatat(posix.dirfd(d), cname, &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
 			switch {
 			case posix.S_ISREG(st.st_mode):
 				type = .REG
-			case posix.S_ISDIR(st.st_mode) && type == .UNKNOWN:
+			case posix.S_ISDIR(st.st_mode):
 				type = .DIR
+			case posix.S_ISLNK(st.st_mode):
+				type = .LNK
 			case:
 				continue
 			}
+		}
+		if type == .LNK {
+			// Links to image files count; links to folders are not followed.
+			if !is_supported(name) do continue
+			if posix.fstatat(posix.dirfd(d), cname, &st, {}) != .OK || !posix.S_ISREG(st.st_mode) do continue
+			type = .REG
 		}
 
 		#partial switch type {

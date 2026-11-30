@@ -76,8 +76,9 @@ loader_destroy :: proc(l: ^Loader) {
 	delete(l.done)
 }
 
-// Queues a decode of entry `id`, which sits at `pos` in the view order. The
-// loader takes ownership of `path` (context.allocator).
+// Queues a decode of entry `id`, which sits at `pos` in the view order; a
+// negative pos is never skipped as out of range. The loader takes ownership
+// of `path` (context.allocator).
 loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int) {
 	job := new(Job)
 	job^ = {l, path, id, pos, max_px}
@@ -123,7 +124,7 @@ run_job :: proc(task: thread.Task) {
 @(private = "file")
 is_stale :: proc(l: ^Loader, pos: int) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
-	if l.radius <= 0 || l.count == 0 do return false
+	if pos < 0 || l.radius <= 0 || l.count == 0 do return false
 	d := ((pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
 	return min(d, l.count - d) > l.radius
 }

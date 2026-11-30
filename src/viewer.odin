@@ -29,6 +29,7 @@ SIDE_FADE_IN :: 0.08 // seconds
 SIDE_FADE_OUT :: 0.25
 
 SCAN_TITLE_INTERVAL :: 100 * time.Millisecond
+SCAN_POLL_MS :: 33 // how often the loop wakes to check the scan and redraw its progress
 
 Slot :: struct {
 	tex:    gfx.Texture, // nil handle when decoding failed
@@ -150,8 +151,10 @@ run_viewer :: proc(opts: Options) -> bool {
 		ev: SDL.Event
 		if !is_animating(&v) && !v.dirty && len(v.results) == 0 {
 			// The timeout lets SDL turn a pending SIGINT/SIGTERM into a quit
-			// event; a plain wait on macOS sleeps through the signal.
-			if SDL.WaitEventTimeout(&ev, 250) do running = handle_event(&v, ev, shim)
+			// event; a plain wait on macOS sleeps through the signal. While
+			// scanning, it also paces the progress screen, even when the
+			// window is minimized and presenting doesn't block.
+			if SDL.WaitEventTimeout(&ev, SCAN_POLL_MS if v.scanning else 250) do running = handle_event(&v, ev, shim)
 			last = time.tick_now()
 		}
 		for SDL.PollEvent(&ev) {
@@ -190,9 +193,7 @@ initial_display :: proc() -> SDL.DisplayID {
 
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
-	// While scanning, the loop keeps turning to watch for the end of the scan
-	// and to animate the progress screen.
-	return v.scanning || v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
+	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
 }
 
 // Switches to the sorted list once the walk is over.
@@ -201,6 +202,7 @@ poll_scan :: proc(v: ^Viewer) {
 	if !v.scanning {
 		return
 	} else if !library.scan_done(&v.scan) {
+		if v.n == 0 do v.dirty = true // progress screen
 		if v.n == 0 && time.tick_since(v.title_at) >= SCAN_TITLE_INTERVAL {
 			v.title_at = time.tick_now()
 			p := library.scan_progress(&v.scan)
@@ -326,7 +328,9 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		id := id_at(v, pos)
 		if id in v.slots || id in v.requested do continue
 		v.requested[id] = true
-		loader_request(&v.loader, path_of(v, id), id, pos, v.display_px)
+		// Before the scan ends, positions aren't final: the image's place in
+		// the sorted list may be far from 0, and the job mustn't be dropped.
+		loader_request(&v.loader, path_of(v, id), id, -1 if v.scanning else pos, v.display_px)
 	}
 	far := make([dynamic]int, context.temp_allocator)
 	for id in v.slots do if abs(rel(v, pos_of(v, id))) > KEEP_RADIUS do append(&far, id)

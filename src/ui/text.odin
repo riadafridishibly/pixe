@@ -11,7 +11,7 @@ import fs "vendor:fontstash"
 // Coordinates are pixels, origin top-left, y down. Lay out with text/rect,
 // then call flush before frame_begin and render inside the frame.
 
-ATLAS :: 1024
+ATLAS :: 1024 // starting size; fontstash doubles it when it fills
 
 // A monospace system font; the first one found is used.
 @(private = "file")
@@ -43,7 +43,7 @@ Text :: struct {
 @(private = "file")
 Quad :: struct {
 	x0, y0, x1, y1: f32,
-	uv:             [4]f32,
+	uv:             [4]f32, // in atlas pixels, which survive the atlas growing
 	color:          Color,
 }
 
@@ -80,7 +80,9 @@ text :: proc(t: ^Text, x, y: f32, s: string, size: f32, color: Color, align := A
 	it := fs.TextIterInit(&t.fc, x, y, s)
 	q: fs.Quad
 	for fs.TextIterNext(&t.fc, &it, &q) {
-		append(&t.quads, Quad{q.x0, q.y0, q.x1, q.y1, {q.s0, q.t0, q.s1, q.t1}, color})
+		// Read the size per glyph: rasterizing this one may have grown the atlas.
+		aw, ah := f32(t.fc.width), f32(t.fc.height)
+		append(&t.quads, Quad{q.x0, q.y0, q.x1, q.y1, {q.s0 * aw, q.t0 * ah, q.s1 * aw, q.t1 * ah}, color})
 	}
 	return it.nextx - it.x if align == .Left else 0
 }
@@ -101,17 +103,27 @@ line_height :: proc(t: ^Text, size: f32) -> f32 {
 // A solid rectangle, sampled from the white block fontstash keeps at the
 // atlas origin.
 rect :: proc(t: ^Text, x0, y0, x1, y1: f32, color: Color) {
-	uv := [4]f32{0.5, 0.5, 1.5, 1.5} / ATLAS
-	append(&t.quads, Quad{x0, y0, x1, y1, uv, color})
+	append(&t.quads, Quad{x0, y0, x1, y1, {0.5, 0.5, 1.5, 1.5}, color})
 }
 
 // Uploads glyphs rasterized since the last flush. Call before frame_begin.
 flush :: proc(t: ^Text, r: ^gfx.Renderer) {
+	aw, ah := t.fc.width, t.fc.height
+	if aw != t.atlas.w || ah != t.atlas.h {
+		// fontstash grew the atlas: start over with a texture of the new size.
+		gfx.texture_destroy(r, &t.atlas)
+		delete(t.rgba)
+		t.rgba = make([]u8, aw * ah * 4)
+		t.atlas, _ = gfx.texture_create(r, aw, ah)
+		t.uploaded = false
+	}
+	if t.atlas.handle == nil do return
+
 	dirty: [4]f32
 	x0, y0, x1, y1: int
 	if !t.uploaded {
 		_ = fs.ValidateTexture(&t.fc, &dirty)
-		x0, y0, x1, y1 = 0, 0, ATLAS, ATLAS
+		x0, y0, x1, y1 = 0, 0, aw, ah
 	} else if fs.ValidateTexture(&t.fc, &dirty) {
 		x0, y0, x1, y1 = int(dirty[0]), int(dirty[1]), int(dirty[2]), int(dirty[3])
 	} else {
@@ -121,7 +133,7 @@ flush :: proc(t: ^Text, r: ^gfx.Renderer) {
 	region := t.rgba[:w * h * 4]
 	for y in 0 ..< h {
 		for x in 0 ..< w {
-			a := t.fc.textureData[(y0 + y) * ATLAS + x0 + x]
+			a := t.fc.textureData[(y0 + y) * aw + x0 + x]
 			i := (y * w + x) * 4
 			region[i], region[i + 1], region[i + 2], region[i + 3] = 255, 255, 255, a
 		}
@@ -137,6 +149,9 @@ discard :: proc(t: ^Text) {
 // Draws everything laid out since the last render, in order, into a view of
 // view_w x view_h pixels.
 render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
+	defer clear(&t.quads)
+	if t.atlas.handle == nil do return
+	atlas_size := [4]f32{f32(t.atlas.w), f32(t.atlas.h), f32(t.atlas.w), f32(t.atlas.h)}
 	for q in t.quads {
 		rc := gfx.Rect {
 			(q.x0 + q.x1) / view_w - 1,
@@ -144,7 +159,6 @@ render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
 			(q.x1 - q.x0) / view_w,
 			(q.y1 - q.y0) / view_h,
 		}
-		gfx.draw_quad_uv(r, t.atlas, rc, q.uv, q.color)
+		gfx.draw_quad_uv(r, t.atlas, rc, q.uv / atlas_size, q.color)
 	}
-	clear(&t.quads)
 }

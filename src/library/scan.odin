@@ -145,12 +145,18 @@ scan_progress :: proc(s: ^Scanner, allocator := context.temp_allocator) -> (p: P
 	return
 }
 
-// "" -> ".", and no trailing separator except for the root.
+// "" -> ".", and no trailing separator except for a root ("/", `C:\`).
 @(private = "file")
 clean_dir :: proc(dir: string) -> string {
 	d := dir
-	for len(d) > 1 && d[len(d) - 1] == filepath.SEPARATOR do d = d[:len(d) - 1]
+	for len(d) > 1 && d[len(d) - 1] == filepath.SEPARATOR && !is_volume_root(d) do d = d[:len(d) - 1]
 	return d if d != "" else "."
+}
+
+// `C:\`; without the separator, `C:` means the current folder on drive C.
+@(private = "file")
+is_volume_root :: proc(d: string) -> bool {
+	return ODIN_OS == .Windows && len(d) == 3 && d[1] == ':'
 }
 
 @(private = "file")
