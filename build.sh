@@ -57,6 +57,16 @@ if ! command -v cargo >/dev/null; then
 fi
 (cd third_party/flashraw && cargo build --release --locked --quiet --target-dir ../../build/cargo)
 
+# Clay (UI layout), pinned as a copy of clay.h in third_party/clay and built
+# here rather than linked from the prebuilt libraries its Odin bindings ship.
+clay=build/clay/libclay.a
+if [[ ! -f $clay || third_party/clay/clay.h -nt $clay || third_party/clay/clay.c -nt $clay ]]; then
+	mkdir -p build/clay
+	cc -O2 -c third_party/clay/clay.c -o build/clay/clay.o
+	rm -f "$clay"
+	ar rcs "$clay" build/clay/clay.o
+fi
+
 if [[ $mode == test ]]; then
 	for pkg in src/cache src/color src/decode src/feed src/library; do
 		odin test "$pkg" "${flags[@]}" -out:build/test-"$(basename "$pkg")"

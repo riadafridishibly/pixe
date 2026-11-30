@@ -1,0 +1,558 @@
+package main
+
+import "core:c/libc"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+import "core:unicode/utf8"
+import "clay"
+import "gfx"
+import "library"
+import "platform"
+import "ui"
+
+// Image mode controls, laid out with Clay: a back button to the library on
+// the left; on the right the JPEG | RAW switch and an (i) button that slides
+// in an info drawer over the image. The controls fade out when the mouse
+// rests and come back when it moves; they stay while the drawer is open.
+//
+// Sizes are points.
+
+CHROME_INSET :: 16 // from the window edges
+CHROME_H :: 36 // control height
+CHROME_GAP :: 8 // between controls
+CHROME_ICON :: 18
+CHROME_TEXT :: 14
+CHROME_IDLE :: 2 * time.Second // the mouse rests this long before the controls fade
+CHROME_FADE_IN :: 0.12 // seconds
+CHROME_FADE_OUT :: 0.4
+DRAWER_W :: 320
+DRAWER_PAD :: 20
+DRAWER_SLIDE :: 0.22 // seconds
+DRAWER_LABEL_W :: 92
+
+CHROME_BG :: clay.Color{0.08, 0.08, 0.09, 0.62}
+CHROME_HOVER :: clay.Color{0.2, 0.2, 0.21, 0.8}
+CHROME_EDGE :: clay.Color{1, 1, 1, 0.1}
+CHROME_ON :: clay.Color{1, 1, 1, 0.2}
+DRAWER_BG :: clay.Color{0.11, 0.11, 0.12, 0.94}
+
+// What the pointer is over.
+Chrome_Hit :: enum u8 {
+	None,
+	Back,
+	Jpeg,
+	Raw,
+	Info,
+	Close,
+	Control, // a control that does nothing when clicked, like the lone RAW tag
+	Drawer,
+}
+
+// Elements by hit, in the order hits are tested: the drawer's own buttons
+// before the drawer.
+@(private = "file")
+HIT_IDS := [Chrome_Hit]string {
+	.None    = "",
+	.Close   = "close",
+	.Back    = "back",
+	.Jpeg    = "jpeg",
+	.Raw     = "raw",
+	.Info    = "info",
+	.Control = "status",
+	.Drawer  = "drawer",
+}
+
+Chrome :: struct {
+	layer:     ui.Layer,
+	alpha:     f32, // 0..1, the controls' opacity
+	drawer:    f32, // 0 closed .. 1 open, linear in time
+	info_open: bool,
+	pointer:   [2]f32, // points
+	inside:    bool, // pointer in the window
+	moved_at:  time.Tick,
+	hover:     Chrome_Hit,
+	scroll:    [2]f32, // drawer scroll since the last layout, points
+	// The shown file's size and date, read when it changes.
+	stat_path: string,
+	stat:      library.Stat,
+	stat_ok:   bool,
+}
+
+chrome_init :: proc(v: ^Viewer) -> bool {
+	v.chrome.inside = true
+	v.chrome.moved_at = time.tick_now()
+	return ui.layer_init(&v.chrome.layer, &v.text)
+}
+
+chrome_destroy :: proc(v: ^Viewer) {
+	ui.layer_destroy(&v.chrome.layer)
+	delete(v.chrome.stat_path)
+}
+
+@(private = "file")
+chrome_target :: proc(v: ^Viewer) -> f32 {
+	c := &v.chrome
+	if v.mode != .Image || v.n == 0 do return 0
+	if c.info_open || c.hover != .None do return 1
+	return 1 if c.inside && time.tick_since(c.moved_at) < CHROME_IDLE else 0
+}
+
+chrome_animating :: proc(v: ^Viewer) -> bool {
+	c := &v.chrome
+	return c.alpha != chrome_target(v) || c.drawer != (1 if c.info_open else 0)
+}
+
+chrome_step :: proc(v: ^Viewer, dt: f32) {
+	c := &v.chrome
+	want := chrome_target(v)
+	alpha, drawer := c.alpha, c.drawer
+	if c.alpha < want do c.alpha = min(want, c.alpha + dt / CHROME_FADE_IN)
+	else if c.alpha > want do c.alpha = max(want, c.alpha - dt / CHROME_FADE_OUT)
+	open: f32 = 1 if c.info_open else 0
+	if c.drawer < open do c.drawer = min(open, c.drawer + dt / DRAWER_SLIDE)
+	else if c.drawer > open do c.drawer = max(open, c.drawer - dt / DRAWER_SLIDE)
+	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
+}
+
+@(private = "file")
+hit_test :: proc(v: ^Viewer, down: bool) -> Chrome_Hit {
+	c := &v.chrome
+	if v.mode != .Image || (c.alpha <= 0.05 && c.drawer == 0) do return .None
+	ui.layer_pointer(&c.layer, c.pointer, down)
+	for id, hit in HIT_IDS {
+		if hit == .None do continue
+		if clay.PointerOver(clay.ID(id)) do return hit
+	}
+	return .None
+}
+
+// Mouse motion, in points.
+chrome_motion :: proc(v: ^Viewer, x, y: f32) {
+	c := &v.chrome
+	c.pointer = {x, y}
+	c.inside = true
+	c.moved_at = time.tick_now()
+	hover := hit_test(v, false)
+	if v.mode == .Image && (hover != c.hover || c.alpha < 1) do v.dirty = true
+	c.hover = hover
+}
+
+chrome_leave :: proc(v: ^Viewer) {
+	v.chrome.inside = false
+	v.chrome.hover = .None
+}
+
+// A left click at x, y in points. Returns whether the controls took it.
+chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
+	c := &v.chrome
+	c.pointer = {x, y}
+	hit := hit_test(v, true)
+	switch hit {
+	case .None:
+		return false
+	case .Back:
+		if can_show_grid(v) do enter_grid(v)
+	case .Jpeg, .Raw:
+		set_raw_mode(v, hit == .Raw)
+	case .Info:
+		chrome_toggle_info(v)
+	case .Close:
+		chrome_toggle_info(v)
+	case .Control, .Drawer:
+	}
+	v.dirty = true
+	return true
+}
+
+chrome_toggle_info :: proc(v: ^Viewer) {
+	v.chrome.info_open = !v.chrome.info_open
+	v.chrome.hover = .None // until the pointer moves over the new layout
+	v.chrome.moved_at = time.tick_now()
+	v.dirty = true
+}
+
+// Takes scroll events over the open drawer. Returns whether it did.
+chrome_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) -> bool {
+	c := &v.chrome
+	if v.mode != .Image || c.drawer == 0 || v.gesture != .None || v.state == .Tracking do return false
+	if c.hover != .Drawer && c.hover != .Close do return false
+	if se.mods & {.Cmd, .Ctrl} != {} do return true
+	// Clay scrolls 10 points per unit.
+	d := [2]f32{se.dx, se.dy} if se.precise else [2]f32{se.dx, se.dy} * WHEEL_LINE
+	c.scroll += d / 10
+	v.dirty = true
+	return true
+}
+
+// ---- layout ----
+
+@(private = "file")
+icon_text :: proc(i: ui.Icon) -> string {
+	buf, n := utf8.encode_rune(rune(i))
+	return strings.clone(string(buf[:n]), context.temp_allocator)
+}
+
+@(private = "file")
+text_cfg :: proc(size: u16, color: ui.Color, font := ui.Font.Medium) -> ^clay.TextElementConfig {
+	return clay.TextConfig({textColor = color, fontId = u16(font), fontSize = size, wrapMode = .None})
+}
+
+@(private = "file")
+icon :: proc(i: ui.Icon, size: u16 = CHROME_ICON, color := ui.FG) {
+	clay.TextDynamic(icon_text(i), text_cfg(size, color, .Icons))
+}
+
+@(private = "file")
+pill :: proc(hover: bool) -> clay.Color {
+	return CHROME_HOVER if hover else CHROME_BG
+}
+
+// Lays out the controls and queues their drawing. Call between the image
+// drawing's layout and ui.flush.
+layout_chrome :: proc(v: ^Viewer) {
+	c := &v.chrome
+	if c.alpha <= 0 && c.drawer <= 0 {
+		c.scroll = {}
+		return
+	}
+	scale := v.pix_w / v.pts_w
+	ui.layer_begin(&c.layer, v.pts_w, v.pts_h, scale, c.pointer, false, c.scroll, 1.0 / 60)
+	c.scroll = {}
+	slide := ease_out(c.drawer)
+
+	if clay.UI()({
+		id = clay.ID("root"),
+		layout = {
+			sizing = {clay.SizingGrow({}), clay.SizingGrow({})},
+			padding = clay.PaddingAll(CHROME_INSET),
+		},
+	}) {
+		if clay.UI()({
+			id = clay.ID("bar"),
+			layout = {
+				sizing = {width = clay.SizingGrow({})},
+				padding = {right = u16(math.round(slide * (DRAWER_W + CHROME_GAP)))},
+				childGap = CHROME_GAP,
+				childAlignment = {y = .Center},
+			},
+		}) {
+			if can_show_grid(v) do layout_back(v)
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+			layout_switch(v)
+			layout_info_button(v)
+		}
+		if c.drawer > 0 do layout_drawer(v, slide)
+	}
+	ui.layer_end(&c.layer)
+}
+
+@(private = "file")
+ease_out :: proc(t: f32) -> f32 {
+	u := 1 - t
+	return 1 - u * u * u
+}
+
+@(private = "file")
+fade :: proc(col: clay.Color, a: f32) -> clay.Color {
+	return {col.r, col.g, col.b, col.a * a}
+}
+
+@(private = "file")
+layout_back :: proc(v: ^Viewer) {
+	a := v.chrome.alpha
+	if clay.UI()({
+		id = clay.ID("back"),
+		layout = {
+			sizing = {height = clay.SizingFixed(CHROME_H)},
+			padding = {left = 10, right = 16},
+			childGap = 4,
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = fade(pill(v.chrome.hover == .Back), a),
+		cornerRadius = clay.CornerRadiusAll(CHROME_H / 2),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		icon(.Chevron_Left, color = fade(ui.FG, a))
+		clay.Text("Library", text_cfg(CHROME_TEXT, fade(ui.FG, a)))
+	}
+}
+
+// The JPEG | RAW switch for RAW+JPEG pairs, a RAW tag for a lone RAW file,
+// and whether the RAW is being developed.
+@(private = "file")
+layout_switch :: proc(v: ^Viewer) {
+	if v.n == 0 || v.state == .Tracking || v.state == .Momentum do return
+	id := id_at(v, v.cur)
+	if v.scanning || !(id in v.slots) do return
+	pair := is_pair(v, id)
+	if !pair && !wants_raw(v, id) do return
+	a := v.chrome.alpha
+	raw := v.raw_mode || !pair
+
+	s := v.slots[id]
+	status: string
+	color := ui.DIM
+	if s.raw && s.developing {
+		#partial switch s.full {
+		case .Requested:
+			status = "developing…"
+		case .Failed:
+			status, color = "can't develop", ui.WARN
+		}
+	}
+	if status != "" {
+		if clay.UI()({
+			layout = {sizing = {height = clay.SizingFixed(CHROME_H)}, padding = {left = 14, right = 14}, childAlignment = {y = .Center}},
+			backgroundColor = fade(CHROME_BG, a),
+			cornerRadius = clay.CornerRadiusAll(CHROME_H / 2),
+		}) {
+			clay.TextDynamic(status, text_cfg(13, fade(color, a), .Medium))
+		}
+	}
+
+	if clay.UI()({
+		id = clay.ID("status"),
+		layout = {sizing = {height = clay.SizingFixed(CHROME_H)}, padding = clay.PaddingAll(3), childAlignment = {y = .Center}},
+		backgroundColor = fade(CHROME_BG, a),
+		cornerRadius = clay.CornerRadiusAll(CHROME_H / 2),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		segment :: proc(v: ^Viewer, name: string, label: string, hit: Chrome_Hit, on, interactive: bool) {
+			a := v.chrome.alpha
+			bg: clay.Color
+			if on do bg = CHROME_ON
+			else if interactive && v.chrome.hover == hit do bg = {1, 1, 1, 0.08}
+			if clay.UI()({
+				id = clay.ID(name),
+				layout = {sizing = {height = clay.SizingGrow({})}, padding = {left = 14, right = 14}, childAlignment = {y = .Center}},
+				backgroundColor = fade(bg, a),
+				cornerRadius = clay.CornerRadiusAll((CHROME_H - 6) / 2),
+			}) {
+				clay.TextDynamic(label, text_cfg(13, fade(ui.FG if on || !interactive else ui.DIM, a), .Semibold))
+			}
+		}
+		if pair do segment(v, "jpeg", "JPEG", .Jpeg, !raw, true)
+		segment(v, "raw", "RAW", .Raw, raw && pair, pair)
+	}
+}
+
+@(private = "file")
+layout_info_button :: proc(v: ^Viewer) {
+	a := max(v.chrome.alpha, v.chrome.drawer)
+	on := v.chrome.info_open
+	bg := CHROME_ON if on else pill(v.chrome.hover == .Info)
+	if on && v.chrome.hover == .Info do bg = {1, 1, 1, 0.28}
+	if clay.UI()({
+		id = clay.ID("info"),
+		layout = {
+			sizing = {clay.SizingFixed(CHROME_H), clay.SizingFixed(CHROME_H)},
+			childAlignment = {.Center, .Center},
+		},
+		backgroundColor = fade(bg, a),
+		cornerRadius = clay.CornerRadiusAll(CHROME_H / 2),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		icon(.Info, color = fade(ui.FG, a))
+	}
+}
+
+@(private = "file")
+Info_Row :: struct {
+	label, value: string,
+}
+
+@(private = "file")
+layout_drawer :: proc(v: ^Viewer, slide: f32) {
+	c := &v.chrome
+	a := min(1, c.drawer * 3) // fades in over the first third of the slide
+	if clay.UI()({
+		id = clay.ID("drawer"),
+		floating = {
+			attachTo = .Parent,
+			attachment = {element = .RightTop, parent = .RightTop},
+			offset = {(1 - slide) * (DRAWER_W + CHROME_INSET + 8) - CHROME_INSET, CHROME_INSET},
+			zIndex = 1,
+		},
+		layout = {
+			sizing = {clay.SizingFixed(DRAWER_W), clay.SizingFixed(max(v.pts_h - 2 * CHROME_INSET, 0))},
+			layoutDirection = .TopToBottom,
+		},
+		backgroundColor = fade(DRAWER_BG, a),
+		cornerRadius = clay.CornerRadiusAll(14),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		// Header
+		if clay.UI()({
+			layout = {
+				sizing = {width = clay.SizingGrow({})},
+				padding = {left = DRAWER_PAD, right = 12, top = 12, bottom = 4},
+				childAlignment = {y = .Center},
+			},
+		}) {
+			clay.Text("Info", text_cfg(16, fade(ui.FG, a), .Semibold))
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+			if clay.UI()({
+				id = clay.ID("close"),
+				layout = {sizing = {clay.SizingFixed(32), clay.SizingFixed(32)}, childAlignment = {.Center, .Center}},
+				backgroundColor = fade({1, 1, 1, 0.1} if c.hover == .Close else {}, a),
+				cornerRadius = clay.CornerRadiusAll(16),
+			}) {
+				icon(.Close, 16, fade(ui.DIM if c.hover != .Close else ui.FG, a))
+			}
+		}
+		// Body, scrolling
+		if clay.UI()({
+			id = clay.ID("drawer_body"),
+			layout = {
+				sizing = {clay.SizingGrow({}), clay.SizingGrow({})},
+				padding = {left = DRAWER_PAD, right = DRAWER_PAD, top = 8, bottom = DRAWER_PAD},
+				childGap = 6,
+				layoutDirection = .TopToBottom,
+			},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			layout_info(v, a)
+		}
+	}
+}
+
+@(private = "file")
+layout_info :: proc(v: ^Viewer, a: f32) {
+	if v.n == 0 do return
+	t := &v.text
+	scale := v.pix_w / v.pts_w
+	inner :: DRAWER_W - 2 * DRAWER_PAD
+	// Clay wraps at spaces only, so long names and paths are cut to fit here.
+	fit :: proc(t: ^ui.Text, s: string, size: f32, font: ui.Font, scale: f32, left: bool) -> string {
+		w := f32(inner) * scale
+		return ui.fit_left(t, s, size * scale, w, font) if left else ui.fit_right(t, s, size * scale, w, font)
+	}
+
+	id := id_at(v, v.cur)
+	path, raw := source_of(v, id, context.temp_allocator)
+	name := filepath.base(path)
+	dir := filepath.dir(path)
+	if home := os.get_env("HOME", context.temp_allocator); home != "" && under(dir, home) {
+		dir = strings.concatenate({"~", dir[len(home):]}, context.temp_allocator)
+	}
+
+	clay.TextDynamic(fit(t, name, 16, .Semibold, scale, false), text_cfg(16, fade(ui.FG, a), .Semibold))
+	clay.TextDynamic(fit(t, dir, 13, .Regular, scale, true), text_cfg(13, fade(ui.DIM, a), .Regular))
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(12)}}}) {}
+	if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(1)}}, backgroundColor = fade(ui.RULE, a)}) {}
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({}), height = clay.SizingFixed(8)}}}) {}
+
+	rows: [dynamic]Info_Row
+	rows.allocator = context.temp_allocator
+	s, loaded := v.slots[id]
+	if loaded && s.err == .None && s.tex.handle != nil {
+		w, h := s.src_w, s.src_h
+		turned := gfx.swaps_axes(s.orientation)
+		if s.full_tex.handle != nil {
+			w, h = s.full_w, s.full_h
+			turned = gfx.swaps_axes(s.full_orientation)
+		}
+		if turned do w, h = h, w
+		dims := fmt.tprintf("%d × %d", w, h)
+		mp := f64(w) * f64(h) / 1e6
+		if s.raw && !s.developed do dims = fmt.tprintf("%s (preview)", dims)
+		append(&rows, Info_Row{"Size", dims})
+		append(&rows, Info_Row{"Megapixels", fmt.tprintf("%.1f MP", mp)})
+	}
+	if st, ok := stat_of(v, path); ok {
+		append(&rows, Info_Row{"File size", file_size(st.size)})
+		append(&rows, Info_Row{"Modified", local_date(st.mtime)})
+	}
+	append(&rows, Info_Row{"Type", file_type(v, id)})
+	if loaded && s.raw {
+		append(&rows, Info_Row{"Showing", "Developed RAW" if s.developed else "Embedded preview"})
+	} else if raw {
+		append(&rows, Info_Row{"Showing", "RAW"})
+	}
+	if loaded && s.err == .None {
+		append(&rows, Info_Row{"Color", "sRGB" if s.transform == nil || s.developed else "Embedded profile"})
+		if o := s.orientation; o > 1 && !s.developed do append(&rows, Info_Row{"Orientation", orientation_name(o)})
+	}
+	total := fmt.tprint(v.n) if !v.scanning else "…"
+	append(&rows, Info_Row{"Position", fmt.tprintf("%d of %s", v.cur + 1, total)})
+
+	for r in rows {
+		if clay.UI()({
+			layout = {sizing = {width = clay.SizingGrow({})}, padding = {top = 5, bottom = 5}, childGap = 8},
+		}) {
+			if clay.UI()({layout = {sizing = {width = clay.SizingFixed(DRAWER_LABEL_W)}}}) {
+				clay.TextDynamic(r.label, text_cfg(13, fade(ui.DIM, a), .Regular))
+			}
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {
+				clay.TextDynamic(r.value, clay.TextConfig({textColor = fade(ui.FG, a), fontId = u16(ui.Font.Medium), fontSize = 13}))
+			}
+		}
+	}
+}
+
+// Size and modification time of the shown file, read once per file.
+@(private = "file")
+stat_of :: proc(v: ^Viewer, path: string) -> (library.Stat, bool) {
+	c := &v.chrome
+	if path == c.stat_path do return c.stat, c.stat_ok
+	delete(c.stat_path)
+	c.stat_path = strings.clone(path)
+	info, err := os.stat(path, context.temp_allocator)
+	c.stat_ok = err == nil
+	c.stat = {info.size, time.to_unix_nanoseconds(info.modification_time)}
+	return c.stat, c.stat_ok
+}
+
+@(private = "file")
+file_size :: proc(n: i64) -> string {
+	switch {
+	case n >= 1e9:
+		return fmt.tprintf("%.2f GB", f64(n) / 1e9)
+	case n >= 1e6:
+		return fmt.tprintf("%.1f MB", f64(n) / 1e6)
+	case n >= 1e3:
+		return fmt.tprintf("%.0f KB", f64(n) / 1e3)
+	}
+	return fmt.tprintf("%d bytes", n)
+}
+
+@(private = "file")
+local_date :: proc(ns: i64) -> string {
+	secs := libc.time_t(ns / 1e9)
+	tm := libc.localtime(&secs)
+	if tm == nil do return "?"
+	buf: [64]u8
+	n := libc.strftime(raw_data(buf[:]), len(buf), "%e %b %Y, %H:%M", tm)
+	return strings.trim_space(strings.clone(string(buf[:n]), context.temp_allocator))
+}
+
+@(private = "file")
+file_type :: proc(v: ^Viewer, id: int) -> string {
+	ext :: proc(name: string) -> string {
+		return strings.to_upper(strings.trim_prefix(filepath.ext(name), "."), context.temp_allocator)
+	}
+	if v.scanning do return ext(v.start_path)
+	e := v.list.entries[id]
+	if e.twin == "" do return ext(e.name)
+	raw, jpeg := e.name, e.twin
+	if !library.is_raw(raw) do raw, jpeg = jpeg, raw
+	return fmt.tprintf("%s + %s pair", ext(raw), ext(jpeg))
+}
+
+@(private = "file")
+orientation_name :: proc(o: int) -> string {
+	switch o {
+	case 2: return "Mirrored"
+	case 3: return "Rotated 180°"
+	case 4: return "Mirrored vertically"
+	case 5: return "Mirrored, turned 90° left"
+	case 6: return "Turned 90° right"
+	case 7: return "Mirrored, turned 90° right"
+	case 8: return "Turned 90° left"
+	}
+	return "Upright"
+}

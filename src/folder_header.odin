@@ -101,7 +101,7 @@ section_crumbs :: proc(v: ^Viewer, s: feed.Section) -> []string {
 	return out[:]
 }
 
-@(private = "file")
+// Whether dir is root or inside it.
 under :: proc(dir, root: string) -> bool {
 	if !strings.has_prefix(dir, root) do return false
 	return len(dir) == len(root) || root[len(root) - 1] == filepath.SEPARATOR || dir[len(root)] == filepath.SEPARATOR

@@ -15,10 +15,13 @@ Renderer :: struct {
 	pipeline: ^SDL.GPUGraphicsPipeline,
 	// Same quad, converting from an embedded color profile (fs_color).
 	pipeline_color: ^SDL.GPUGraphicsPipeline,
+	// Rounded rectangles and borders for the interface (fs_round).
+	pipeline_round: ^SDL.GPUGraphicsPipeline,
 	bound:    ^SDL.GPUGraphicsPipeline, // in the current pass
 	sampler:  ^SDL.GPUSampler,
 	cmd:      ^SDL.GPUCommandBuffer,
 	pass:     ^SDL.GPURenderPass,
+	target_w, target_h: u32, // swapchain size in the current pass
 }
 
 Texture :: struct {
@@ -114,13 +117,22 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 		num_samplers        = 1,
 		num_uniform_buffers = 2,
 	})
-	if vs == nil || fs == nil || fs_color == nil {
+	fs_round := SDL.CreateGPUShader(r.device, {
+		code_size           = len(QUAD_MSL),
+		code                = raw_data(QUAD_MSL),
+		entrypoint          = "fs_round",
+		format              = {.MSL},
+		stage               = .FRAGMENT,
+		num_uniform_buffers = 1,
+	})
+	if vs == nil || fs == nil || fs_color == nil || fs_round == nil {
 		log.errorf("CreateGPUShader: %s", SDL.GetError())
 		return false
 	}
 	defer SDL.ReleaseGPUShader(r.device, vs)
 	defer SDL.ReleaseGPUShader(r.device, fs)
 	defer SDL.ReleaseGPUShader(r.device, fs_color)
+	defer SDL.ReleaseGPUShader(r.device, fs_round)
 
 	targets := []SDL.GPUColorTargetDescription {
 		{
@@ -148,7 +160,13 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 		primitive_type = .TRIANGLESTRIP,
 		target_info = {color_target_descriptions = raw_data(targets), num_color_targets = 1},
 	})
-	if r.pipeline == nil || r.pipeline_color == nil {
+	r.pipeline_round = SDL.CreateGPUGraphicsPipeline(r.device, {
+		vertex_shader = vs,
+		fragment_shader = fs_round,
+		primitive_type = .TRIANGLESTRIP,
+		target_info = {color_target_descriptions = raw_data(targets), num_color_targets = 1},
+	})
+	if r.pipeline == nil || r.pipeline_color == nil || r.pipeline_round == nil {
 		log.errorf("CreateGPUGraphicsPipeline: %s", SDL.GetError())
 		return false
 	}
@@ -170,6 +188,7 @@ destroy :: proc(r: ^Renderer) {
 	SDL.ReleaseGPUSampler(r.device, r.sampler)
 	SDL.ReleaseGPUGraphicsPipeline(r.device, r.pipeline)
 	SDL.ReleaseGPUGraphicsPipeline(r.device, r.pipeline_color)
+	SDL.ReleaseGPUGraphicsPipeline(r.device, r.pipeline_round)
 	SDL.ReleaseWindowFromGPUDevice(r.device, r.window)
 	SDL.DestroyGPUDevice(r.device)
 }
@@ -279,7 +298,7 @@ texture_destroy :: proc(r: ^Renderer, tex: ^Texture) {
 frame_begin :: proc(r: ^Renderer, clear: [4]f32) -> bool {
 	r.cmd = SDL.AcquireGPUCommandBuffer(r.device)
 	swap: ^SDL.GPUTexture
-	if !SDL.WaitAndAcquireGPUSwapchainTexture(r.cmd, r.window, &swap, nil, nil) || swap == nil {
+	if !SDL.WaitAndAcquireGPUSwapchainTexture(r.cmd, r.window, &swap, &r.target_w, &r.target_h) || swap == nil {
 		return false
 	}
 	target := SDL.GPUColorTargetInfo {
@@ -314,6 +333,39 @@ draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: UV_Basis, tint:
 	binding := SDL.GPUTextureSamplerBinding{texture = tex.handle, sampler = r.sampler}
 	SDL.BindGPUFragmentSamplers(r.pass, 0, &binding, 1)
 	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)
+}
+
+// Corner radii run top left, top right, bottom right, bottom left; border
+// widths left, top, right, bottom, and all zero fills the shape. Pixels.
+Round :: struct {
+	radii:  [4]f32,
+	border: [4]f32,
+}
+
+draw_round :: proc(r: ^Renderer, rect: Rect, size_px: [2]f32, shape: Round, color: [4]f32) {
+	if r.bound != r.pipeline_round {
+		SDL.BindGPUGraphicsPipeline(r.pass, r.pipeline_round)
+		r.bound = r.pipeline_round
+	}
+	uv := UV_FULL
+	u := [3][4]f32{rect, {uv.origin.x, uv.origin.y, uv.axis_x.x, uv.axis_x.y}, {uv.axis_y.x, uv.axis_y.y, 0, 0}}
+	f := [4][4]f32{color, {size_px.x, size_px.y, 0, 0}, shape.radii, shape.border}
+	SDL.PushGPUVertexUniformData(r.cmd, 0, &u, size_of(u))
+	SDL.PushGPUFragmentUniformData(r.cmd, 0, &f, size_of(f))
+	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)
+}
+
+// Limits drawing to x, y, w, h in pixels (top left origin) until
+// clip_reset.
+clip :: proc(r: ^Renderer, x, y, w, h: int) {
+	x0, y0 := clamp(x, 0, int(r.target_w)), clamp(y, 0, int(r.target_h))
+	x1, y1 := clamp(x + w, x0, int(r.target_w)), clamp(y + h, y0, int(r.target_h))
+	rc := SDL.Rect{i32(x0), i32(y0), i32(x1 - x0), i32(y1 - y0)}
+	SDL.SetGPUScissor(r.pass, rc)
+}
+
+clip_reset :: proc(r: ^Renderer) {
+	SDL.SetGPUScissor(r.pass, {0, 0, i32(r.target_w), i32(r.target_h)})
 }
 
 frame_end :: proc(r: ^Renderer) {

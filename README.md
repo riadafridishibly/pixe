@@ -128,7 +128,10 @@ Image sizes and thumbnails are cached on disk between launches:
 | `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
 | `↑` `k` / `↓` `j` | Pan when zoomed |
 | `Space` / `Backspace` | Next / previous image |
-| `Enter`, `Esc` / `q` | Back to the grid. `Esc` / `q` quit when there is no grid yet: while folders are still being read, or when only one image was opened |
+| `i`, click (i) | Info drawer: file name, folder, size, date, type, color. `Esc` closes it |
+| `Enter`, `Esc` / `q`, click Library | Back to the grid. `Esc` / `q` quit when there is no grid yet: while folders are still being read, or when only one image was opened |
+
+The buttons show when the mouse moves and fade after it rests for two seconds.
 
 ## Development
 
@@ -149,9 +152,10 @@ Image sizes and thumbnails are cached on disk between launches:
 | Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
 | Text | fontstash, with the [Allo](https://github.com/joshpuckett/allo) font and [Lucide](https://lucide.dev) icons |
+| Interface | [Clay](https://github.com/nicbarker/clay) lays out the image mode buttons and info drawer; `clay.h` v0.14 is copied into `third_party/clay` and compiled by `build.sh`, not linked from the prebuilt libraries its Odin bindings ship |
 
 The plan, stack decisions and benchmarks are in [#27](https://github.com/riadafridishibly/pixe/issues/27).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Allo is under the SIL Open Font License and Lucide under the ISC license; see `assets/fonts`.
+MIT. See [LICENSE](LICENSE). Allo is under the SIL Open Font License and Lucide under the ISC license; see `assets/fonts`. Clay is under the zlib license; see `third_party/clay`.
