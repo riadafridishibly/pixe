@@ -1,0 +1,150 @@
+package main
+
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "decode"
+import "gfx"
+import SDL "vendor:sdl3"
+
+// Decodes on a worker pool and hands finished images to the main thread,
+// which owns the GPU. With a device, workers decode straight into a GPU
+// staging buffer; without one (the bench), into a heap buffer. Phase 0 keeps it simple: FIFO queue, requests issued
+// nearest-first, stale results dropped on arrival.
+
+Decode_Result :: struct {
+	index:         int,
+	err:           decode.Error,
+	w, h:          int,
+	src_w, src_h:  int,
+	staging:       gfx.Staging, // set when the loader has a device
+	pixels:        []u8, // set otherwise
+	decode_ms:     f64,
+	skipped:       bool, // dropped before decoding: out of range or shutting down
+}
+
+result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
+	if r.staging.buf != nil do gfx.staging_release(l.device, &r.staging)
+	delete(r.pixels)
+	r.pixels = nil
+}
+
+Loader :: struct {
+	pool:      thread.Pool,
+	mutex:     sync.Mutex,
+	done:      [dynamic]Decode_Result,
+	wake_type: u32, // SDL user event pushed when a result is ready; 0 = don't wake
+	device:    ^SDL.GPUDevice,
+
+	// Jobs further than `radius` (circularly, over `count` images) from
+	// `center` are skipped when a worker picks them up. radius 0 disables it.
+	center:    int, // atomic
+	count:     int,
+	radius:    int,
+	quitting:  bool, // atomic
+}
+
+@(private = "file")
+Job :: struct {
+	loader: ^Loader,
+	path:   string,
+	index:  int,
+	max_px: int,
+}
+
+loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
+	l.wake_type = wake_type
+	l.device = device
+	thread.pool_init(&l.pool, context.allocator, threads)
+	thread.pool_start(&l.pool)
+}
+
+// Lets queued jobs that are no longer near `center` be skipped.
+loader_set_center :: proc(l: ^Loader, center, count, radius: int) {
+	l.count, l.radius = count, radius
+	sync.atomic_store(&l.center, center)
+}
+
+loader_destroy :: proc(l: ^Loader) {
+	sync.atomic_store(&l.quitting, true)
+	thread.pool_finish(&l.pool)
+	thread.pool_destroy(&l.pool)
+	for &r in l.done do result_destroy(l, &r)
+	delete(l.done)
+}
+
+loader_request :: proc(l: ^Loader, path: string, index: int, max_px: int) {
+	job := new(Job)
+	job^ = {l, path, index, max_px}
+	thread.pool_add_task(&l.pool, context.allocator, run_job, job, index)
+}
+
+// Moves finished results into `out`. The caller owns their pixels.
+loader_drain :: proc(l: ^Loader, out: ^[dynamic]Decode_Result) {
+	sync.guard(&l.mutex)
+	append(out, ..l.done[:])
+	clear(&l.done)
+}
+
+@(private = "file")
+run_job :: proc(task: thread.Task) {
+	job := (^Job)(task.data)
+	defer free(job, task.allocator)
+	l := job.loader
+
+	res: Decode_Result
+	if is_stale(l, job.index) {
+		res = {index = job.index, skipped = true}
+	} else {
+		t0 := time.tick_now()
+		res = decode_job(l, job)
+		res.decode_ms = time.duration_milliseconds(time.tick_since(t0))
+	}
+
+	{
+		sync.guard(&l.mutex)
+		append(&l.done, res)
+	}
+	if l.wake_type != 0 {
+		ev: SDL.Event
+		ev.type = SDL.EventType(l.wake_type)
+		_ = SDL.PushEvent(&ev)
+	}
+}
+
+@(private = "file")
+is_stale :: proc(l: ^Loader, index: int) -> bool {
+	if sync.atomic_load(&l.quitting) do return true
+	if l.radius <= 0 || l.count == 0 do return false
+	d := ((index - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
+	return min(d, l.count - d) > l.radius
+}
+
+@(private = "file")
+decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
+	res.index = job.index
+	j, err := decode.jpeg_open(job.path, job.max_px)
+	if err != .None {
+		res.err = err
+		return
+	}
+	defer decode.jpeg_close(&j)
+	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
+
+	dst: []u8
+	if l.device != nil {
+		ok: bool
+		res.staging, dst, ok = gfx.staging_create(l.device, j.w, j.h)
+		if !ok {
+			res.err = .Decode
+			return
+		}
+	} else {
+		res.pixels = make([]u8, j.w * j.h * 4)
+		dst = res.pixels
+	}
+	res.err = decode.jpeg_decode(&j, dst)
+	if l.device != nil do gfx.staging_unmap(l.device, res.staging)
+	if res.err != .None do result_destroy(l, &res)
+	return
+}

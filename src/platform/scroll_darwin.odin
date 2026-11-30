@@ -1,0 +1,40 @@
+#+build darwin
+package platform
+
+import "base:intrinsics"
+import AK "vendor:darwin/AppKit"
+
+// Installs an NSEvent local monitor for scroll wheel events. It records the
+// phase and momentum phase that SDL discards, then passes the event on so
+// SDL still sees it. Returns true when phase-aware events are available.
+scroll_install :: proc() -> bool {
+	handler := intrinsics.objc_block(proc "c" (ev: ^AK.Event) -> ^AK.Event {
+		dx, dy := ev->scrollingDelta()
+		scroll_push(Scroll_Event {
+			dx       = f32(dx),
+			dy       = f32(dy),
+			phase    = to_phase(ev->phase()),
+			momentum = to_phase(ev->momentumPhase()),
+			precise  = ev->hasPreciseScrollingDeltas(),
+			time     = f64(ev->timestamp()),
+		})
+		return ev
+	})
+	monitor := AK.Event_addLocalMonitorForEventsMatchingMask({.ScrollWheel}, handler)
+	return monitor != nil
+}
+
+@(private = "file")
+to_phase :: proc "contextless" (p: AK.EventPhase) -> Scroll_Phase {
+	switch {
+	case .Began in p:
+		return .Began
+	case .Changed in p:
+		return .Changed
+	case .Ended in p:
+		return .Ended
+	case .Cancelled in p:
+		return .Cancelled
+	}
+	return .None
+}

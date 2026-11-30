@@ -7,9 +7,65 @@
  └─┴─┴─┘
 ```
 
+> [!NOTE]
+> **v2 is under active development.** Pixe is being rewritten in Odin on SDL3 and SDL_GPU so it can run on Linux and Windows as well as macOS. macOS comes first. Progress is tracked in [#27](https://github.com/riadafridishibly/pixe/issues/27). The Swift app is still the working version, and everything after the v2 section documents it.
+
 A fast, GPU-accelerated image viewer for macOS built with Swift and Metal.
 
 Pixe handles thousands of images efficiently with smart memory management, thumbnail caching, and two viewing modes — a grid browser and a full image viewer.
+
+## v2 (Odin rewrite)
+
+The rewrite lives in `src/` and builds with `build.sh`; the Swift sources in `Sources/` are untouched and still build with `swift build`. The plan, stack decisions and benchmarks are in [#27](https://github.com/riadafridishibly/pixe/issues/27).
+
+| | |
+|---|---|
+| Language | [Odin](https://odin-lang.org) |
+| Windows, input, dialogs | SDL3 |
+| Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
+| JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
+| Other formats | libpng, ImageIO / libheif for HEIC, flashraw for RAW, SDL3_image for the rest (planned) |
+| UI | Clay for layout, existing shaders for drawing (planned) |
+
+### Status
+
+- [ ] **Phase 0, spike** (in review, #29): SDL3 window, Metal quad renderer with mipmaps, turbojpeg decode on a worker pool straight into GPU staging buffers, and the momentum swipe strip ported from the Swift app. macOS trackpad scroll phases come from an NSEvent monitor because SDL3 drops them.
+- [ ] Phase 1, viewer: zoom and pan, EXIF orientation, ICC, prefetch
+- [ ] Phase 2, feed and caches: thumbnail grid with folder sections, disk cache, SQLite metadata
+- [ ] Phase 3, formats: HEIC, RAW, animation, WebP/AVIF
+- [ ] Phase 4, remote and UI: SSH browsing, info bar and window, file dialog, multiple windows
+- [ ] Phase 5, ship: Windows build, packaging, CI
+
+Only JPEG is supported so far.
+
+### Build and run
+
+```bash
+brew install odin sdl3 jpeg-turbo
+./build.sh                       # release build -> build/pixe
+./build.sh debug                 # debug build with SDL_GPU validation
+./build.sh run ~/Pictures/trip   # build, then open a folder
+```
+
+| Input | Action |
+|---|---|
+| Two-finger swipe | Move through images with momentum |
+| `→` `l` `Space` / `←` `h` `Backspace` | Next / previous image |
+| `Esc` / `q` | Quit |
+
+Options:
+
+| Flag | Description |
+|---|---|
+| `--strip-gap=PTS` | Gap between images while swiping (default 20) |
+| `--stats` | Print decode and upload times per image and frame timing per animation |
+| `--bench-thumbs DIR...` | Decode every JPEG under the folders at thumbnail size and report throughput. No window needed |
+| `--size=N` | Thumbnail size for `--bench-thumbs` (default 512) |
+| `--threads=N` | Worker threads for `--bench-thumbs` (default: cores - 1) |
+
+On Linux, only `--bench-thumbs` works for now. Point `PIXE_PREFIX` at a prefix with SDL3 and libjpeg-turbo built into it.
+
+---
 
 ## Features
 
