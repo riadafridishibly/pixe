@@ -1,64 +1,126 @@
 package library
 
-import "core:os"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
 // Phase 0 handles JPEG only.
-is_supported :: proc(path: string) -> bool {
-	ext := filepath.ext(path)
+is_supported :: proc(name: string) -> bool {
+	ext := filepath.ext(name)
 	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg")
 }
 
-// Expands files and directories into a sorted list of supported images.
-// Directories are read one level deep unless `recursive` is set.
-// A single file argument also pulls in its siblings, and `start` points at it.
-collect :: proc(args: []string, recursive: bool) -> (paths: [dynamic]string, start: int) {
-	single_file := ""
-	for arg in args {
-		if os.is_directory(arg) {
-			add_dir(&paths, arg, recursive)
-		} else if is_supported(arg) {
-			if len(args) == 1 {
-				single_file = arg
-				add_dir(&paths, filepath.dir(arg), false)
-			} else {
-				append(&paths, strings.clone(arg))
-			}
-		}
-	}
-	slice.sort(paths[:])
-	if single_file != "" {
-		abs, _ := filepath.abs(single_file, context.temp_allocator)
-		for p, i in paths {
-			pa, _ := filepath.abs(p, context.temp_allocator)
-			if pa == abs {
-				start = i
-				break
-			}
-		}
-	}
-	return
+// Image paths kept as a directory table plus file names, so each folder's
+// path is stored once however many images it holds. Entry ids are insertion
+// order and never change; `order` is the sorted view, filled in by list_sort.
+List :: struct {
+	dirs:    [dynamic]string,
+	entries: [dynamic]Entry,
+	order:   []u32, // sorted position -> entry id
+	pos:     []u32, // entry id -> sorted position
+	arena:   virtual.Arena, // the dir and name strings
 }
 
-@(private)
-add_dir :: proc(paths: ^[dynamic]string, dir: string, recursive: bool) {
-	if recursive {
-		w := os.walker_create(dir)
-		defer os.walker_destroy(&w)
-		for fi in os.walker_walk(&w) {
-			if fi.type == .Regular && is_supported(fi.name) {
-				append(paths, strings.clone(fi.fullpath))
-			}
-		}
-		return
+Entry :: struct {
+	dir:  u32,
+	name: string,
+}
+
+list_init :: proc(l: ^List) {
+	_ = virtual.arena_init_growing(&l.arena)
+}
+
+list_destroy :: proc(l: ^List) {
+	delete(l.dirs)
+	delete(l.entries)
+	delete(l.order)
+	delete(l.pos)
+	virtual.arena_destroy(&l.arena)
+}
+
+list_add_dir :: proc(l: ^List, dir: string) -> u32 {
+	append(&l.dirs, strings.clone(dir, virtual.arena_allocator(&l.arena)))
+	return u32(len(l.dirs) - 1)
+}
+
+list_add :: proc(l: ^List, dir: u32, name: string) -> int {
+	append(&l.entries, Entry{dir, strings.clone(name, virtual.arena_allocator(&l.arena))})
+	return len(l.entries) - 1
+}
+
+list_len :: proc(l: ^List) -> int {
+	return len(l.order)
+}
+
+// Full path of an entry, allocated with `allocator`.
+path :: proc(l: ^List, id: int, allocator := context.allocator) -> string {
+	e := l.entries[id]
+	return join(l.dirs[e.dir], e.name, allocator)
+}
+
+join :: proc(dir, name: string, allocator := context.allocator) -> string {
+	if dir == "" do return strings.clone(name, allocator)
+	if strings.has_suffix(dir, filepath.SEPARATOR_STRING) do return strings.concatenate({dir, name}, allocator)
+	return strings.concatenate({dir, filepath.SEPARATOR_STRING, name}, allocator)
+}
+
+// Bytes held by the list, for --stats.
+list_memory :: proc(l: ^List) -> int {
+	return int(l.arena.total_used) + cap(l.dirs) * size_of(string) + cap(l.entries) * size_of(Entry) +
+		(len(l.order) + len(l.pos)) * size_of(u32)
+}
+
+// Sorts folders by path, compared one component at a time so a folder's
+// subfolders stay together, then files by name within each folder.
+list_sort :: proc(l: ^List) {
+	dir_order := make([]u32, len(l.dirs))
+	defer delete(dir_order)
+	for &d, i in dir_order do d = u32(i)
+	sort_dirs(l, dir_order)
+	rank := make([]u32, len(l.dirs))
+	defer delete(rank)
+	for d, r in dir_order do rank[d] = u32(r)
+
+	delete(l.order)
+	delete(l.pos)
+	l.order = make([]u32, len(l.entries))
+	l.pos = make([]u32, len(l.entries))
+	for &o, i in l.order do o = u32(i)
+	Ctx :: struct {
+		l:    ^List,
+		rank: []u32,
 	}
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return
-	for fi in entries {
-		if fi.type == .Regular && is_supported(fi.name) {
-			append(paths, strings.clone(fi.fullpath))
-		}
+	ctx := Ctx{l, rank}
+	slice.sort_by_cmp_with_data(l.order, proc(a, b: u32, data: rawptr) -> slice.Ordering {
+		c := (^Ctx)(data)
+		ea, eb := c.l.entries[a], c.l.entries[b]
+		ra, rb := c.rank[ea.dir], c.rank[eb.dir]
+		if ra != rb do return .Less if ra < rb else .Greater
+		return slice.Ordering(strings.compare(ea.name, eb.name))
+	}, &ctx)
+	for id, p in l.order do l.pos[id] = u32(p)
+}
+
+@(private = "file")
+sort_dirs :: proc(l: ^List, dir_order: []u32) {
+	slice.sort_by_cmp_with_data(dir_order, proc(a, b: u32, data: rawptr) -> slice.Ordering {
+		dirs := (^[dynamic]string)(data)
+		return path_compare(dirs[a], dirs[b])
+	}, &l.dirs)
+}
+
+// Byte order, except the separator sorts before every other character:
+// "a/b" < "a-c", so "a" and "a/b" end up next to each other.
+@(private = "file")
+path_compare :: proc(a, b: string) -> slice.Ordering {
+	for i in 0 ..< min(len(a), len(b)) {
+		ca, cb := a[i], b[i]
+		if ca == cb do continue
+		if ca == filepath.SEPARATOR do return .Less
+		if cb == filepath.SEPARATOR do return .Greater
+		return .Less if ca < cb else .Greater
 	}
+	if len(a) == len(b) do return .Equal
+	return .Less if len(a) < len(b) else .Greater
 }

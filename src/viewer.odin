@@ -3,15 +3,22 @@ package main
 import "core:fmt"
 import "core:log"
 import "core:os"
+import "core:strings"
 import "core:time"
 import "anim"
 import "gfx"
+import "library"
 import "platform"
+import "ui"
 import SDL "vendor:sdl3"
 
 // Image mode with the swipe strip. This ports the momentum and spring logic
 // from Renderer+Navigation.swift and the gesture handling from
 // InputHandler.handleImageScroll so the two can be compared side by side.
+//
+// Positions (cur, offsets in the strip) index the sorted view of the library;
+// textures are kept by entry id, which survives the list being re-sorted when
+// the scan finishes.
 
 KEEP_RADIUS :: 4 // textures kept on each side of the current image
 PREFETCH_ORDER :: [?]int{0, 1, -1, 2, -2, 3, -3}
@@ -20,6 +27,8 @@ UPLOADS_PER_FRAME :: 3
 CLEAR_COLOR :: [4]f32{0.08, 0.08, 0.08, 1}
 SIDE_FADE_IN :: 0.08 // seconds
 SIDE_FADE_OUT :: 0.25
+
+SCAN_TITLE_INTERVAL :: 100 * time.Millisecond
 
 Slot :: struct {
 	tex:    gfx.Texture, // nil handle when decoding failed
@@ -44,10 +53,16 @@ Viewer :: struct {
 	r:             gfx.Renderer,
 	window:        ^SDL.Window,
 	opts:          Options,
-	paths:         []string,
-	cur:           int,
-	slots:         map[int]Slot,
-	requested:     map[int]bool,
+	text:          ui.Text,
+	scan:          library.Scanner,
+	scanning:      bool,
+	list:          ^library.List, // set when the scan is done
+	start_path:    string, // a single file argument, viewable before the scan ends
+	n:             int, // images in view order
+	cur:           int, // position of the current image
+	slots:         map[int]Slot, // by entry id
+	requested:     map[int]bool, // by entry id
+	title_at:      time.Tick,
 	loader:        Loader,
 	results:       [dynamic]Decode_Result,
 	display_px:    int,
@@ -70,14 +85,23 @@ Viewer :: struct {
 	stats:         Frame_Stats,
 }
 
-run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
+run_viewer :: proc(opts: Options) -> bool {
+	v := Viewer{opts = opts}
+	// The walk starts first and runs while the window and GPU come up.
+	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive)
+	defer library.scan_destroy(&v.scan)
+	v.scanning = true
+	if v.scan.start_id >= 0 {
+		v.start_path = opts.inputs[0]
+		v.n = 1
+	}
+
 	if !SDL.Init({.VIDEO}) {
 		log.errorf("SDL_Init: %s", SDL.GetError())
 		return false
 	}
 	defer SDL.Quit()
 
-	v := Viewer{opts = opts, paths = paths, cur = start}
 	// Like the Swift app: 75% of the focused screen's usable area, centered.
 	// SDL on its own would always open on the primary display.
 	area := SDL.Rect{0, 0, 1707, 1067}
@@ -94,6 +118,8 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 	_ = SDL.ShowWindow(v.window)
 	if !gfx.init(&v.r, v.window) do return false
 	defer gfx.destroy(&v.r)
+	if !ui.init(&v.text, &v.r) do return false
+	defer ui.destroy(&v.text, &v.r)
 
 	shim := platform.scroll_install()
 	if !shim do log.warn("no scroll phase source; trackpad swipe disabled")
@@ -123,13 +149,16 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 		free_all(context.temp_allocator)
 		ev: SDL.Event
 		if !is_animating(&v) && !v.dirty && len(v.results) == 0 {
-			if SDL.WaitEvent(&ev) do running = handle_event(&v, ev, shim)
+			// The timeout lets SDL turn a pending SIGINT/SIGTERM into a quit
+			// event; a plain wait on macOS sleeps through the signal.
+			if SDL.WaitEventTimeout(&ev, 250) do running = handle_event(&v, ev, shim)
 			last = time.tick_now()
 		}
 		for SDL.PollEvent(&ev) {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		for se in platform.scroll_drain() do on_scroll(&v, se)
+		poll_scan(&v)
 		process_results(&v)
 
 		now := time.tick_now()
@@ -161,7 +190,37 @@ initial_display :: proc() -> SDL.DisplayID {
 
 @(private = "file")
 is_animating :: proc(v: ^Viewer) -> bool {
-	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
+	// While scanning, the loop keeps turning to watch for the end of the scan
+	// and to animate the progress screen.
+	return v.scanning || v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0)
+}
+
+// Switches to the sorted list once the walk is over.
+@(private = "file")
+poll_scan :: proc(v: ^Viewer) {
+	if !v.scanning {
+		return
+	} else if !library.scan_done(&v.scan) {
+		if v.n == 0 && time.tick_since(v.title_at) >= SCAN_TITLE_INTERVAL {
+			v.title_at = time.tick_now()
+			p := library.scan_progress(&v.scan)
+			SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — scanning, %s images", thousands(p.images)))
+		}
+		return
+	}
+	library.scan_wait(&v.scan)
+	v.scanning = false
+	v.list = &v.scan.list
+	v.n = library.list_len(v.list)
+	v.cur = pos_of(v, v.scan.start_id) if v.scan.start_id >= 0 else 0
+	v.dirty = true
+	if v.opts.stats {
+		p := library.scan_progress(&v.scan)
+		fmt.eprintfln("scan %.0f ms (sort %.0f ms): %d folders, %d files, %d images, list %.1f MB",
+			p.seconds * 1000, p.sort_ms, p.dirs, p.files, v.n, f64(library.list_memory(v.list)) / (1 << 20))
+	}
+	refresh_neighbors(v)
+	set_title(v)
 }
 
 @(private = "file")
@@ -203,29 +262,48 @@ update_size :: proc(v: ^Viewer) {
 
 @(private = "file")
 set_title :: proc(v: ^Viewer) {
-	title := fmt.ctprintf("pixe — %d/%d — %s", v.cur + 1, len(v.paths), v.paths[v.cur])
-	SDL.SetWindowTitle(v.window, title)
+	if v.n == 0 {
+		SDL.SetWindowTitle(v.window, "pixe — no images")
+		return
+	}
+	path := path_of(v, id_at(v, v.cur), context.temp_allocator)
+	total := fmt.tprint(v.n) if !v.scanning else "…"
+	SDL.SetWindowTitle(v.window, fmt.ctprintf("pixe — %d/%s — %s", v.cur + 1, total, path))
 }
 
 // ---- image list and texture window ----
 
+// Until the scan is done, the only known image is the single file argument.
+@(private = "file")
+id_at :: proc(v: ^Viewer, pos: int) -> int {
+	return v.scan.start_id if v.scanning else int(v.list.order[pos])
+}
+
+@(private = "file")
+pos_of :: proc(v: ^Viewer, id: int) -> int {
+	return 0 if v.scanning else int(v.list.pos[id])
+}
+
+@(private = "file")
+path_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> string {
+	return strings.clone(v.start_path, allocator) if v.scanning else library.path(v.list, id, allocator)
+}
+
 @(private = "file")
 wrap :: proc(v: ^Viewer, i: int) -> int {
-	n := len(v.paths)
-	return ((i % n) + n) % n
+	return ((i % v.n) + v.n) % v.n
 }
 
-// Signed circular distance from the current image.
+// Signed circular distance from the current position.
 @(private = "file")
-rel :: proc(v: ^Viewer, i: int) -> int {
-	n := len(v.paths)
-	d := wrap(v, i - v.cur)
-	return d - n if d > n / 2 else d
+rel :: proc(v: ^Viewer, pos: int) -> int {
+	d := wrap(v, pos - v.cur)
+	return d - v.n if d > v.n / 2 else d
 }
 
 @(private = "file")
-aspect_of :: proc(v: ^Viewer, i: int) -> f32 {
-	if s, ok := v.slots[i]; ok do return s.aspect
+aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
+	if s, ok := v.slots[id_at(v, pos)]; ok do return s.aspect
 	return 1
 }
 
@@ -241,15 +319,17 @@ go :: proc(v: ^Viewer, dir: int) {
 
 @(private = "file")
 refresh_neighbors :: proc(v: ^Viewer) {
-	loader_set_center(&v.loader, v.cur, len(v.paths), KEEP_RADIUS)
+	if v.n == 0 do return
+	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
 	for d in PREFETCH_ORDER {
-		i := wrap(v, v.cur + d)
-		if i in v.slots || i in v.requested do continue
-		v.requested[i] = true
-		loader_request(&v.loader, v.paths[i], i, v.display_px)
+		pos := wrap(v, v.cur + d)
+		id := id_at(v, pos)
+		if id in v.slots || id in v.requested do continue
+		v.requested[id] = true
+		loader_request(&v.loader, path_of(v, id), id, pos, v.display_px)
 	}
 	far := make([dynamic]int, context.temp_allocator)
-	for k in v.slots do if abs(rel(v, k)) > KEEP_RADIUS do append(&far, k)
+	for id in v.slots do if abs(rel(v, pos_of(v, id))) > KEEP_RADIUS do append(&far, id)
 	for k in far {
 		_, s := delete_key(&v.slots, k)
 		gfx.texture_destroy(&v.r, &s.tex)
@@ -264,29 +344,29 @@ process_results :: proc(v: ^Viewer) {
 	defer if skipped do refresh_neighbors(v) // re-request any we came back to
 	for uploaded < UPLOADS_PER_FRAME && len(v.results) > 0 {
 		r := pop_front(&v.results)
-		delete_key(&v.requested, r.index)
+		delete_key(&v.requested, r.id)
 		defer result_destroy(&v.loader, &r)
 
 		if r.skipped do skipped = true
-		if r.skipped || abs(rel(v, r.index)) > KEEP_RADIUS do continue
+		if r.skipped || abs(rel(v, pos_of(v, r.id))) > KEEP_RADIUS do continue
 		if r.err != .None {
-			log.warnf("%v: %s", r.err, v.paths[r.index])
-			v.slots[r.index] = {aspect = 1}
+			log.warnf("%v: %s", r.err, path_of(v, r.id, context.temp_allocator))
+			v.slots[r.id] = {aspect = 1}
 			continue
 		}
 		t0 := time.tick_now()
 		tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 		if !ok {
-			v.slots[r.index] = {aspect = f32(r.src_w) / f32(r.src_h)} // don't retry
+			v.slots[r.id] = {aspect = f32(r.src_w) / f32(r.src_h)} // don't retry
 			continue
 		}
-		v.slots[r.index] = {tex = tex, aspect = f32(r.src_w) / f32(r.src_h)}
+		v.slots[r.id] = {tex = tex, aspect = f32(r.src_w) / f32(r.src_h)}
 		uploaded += 1
 		v.dirty = true
 		if v.opts.stats {
 			fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s",
 				r.decode_ms, time.duration_milliseconds(time.tick_since(t0)),
-				r.w, r.h, rel(v, r.index), v.paths[r.index])
+				r.w, r.h, rel(v, pos_of(v, r.id)), path_of(v, r.id, context.temp_allocator))
 		}
 	}
 }
@@ -315,7 +395,7 @@ slot_distance :: proc(v: ^Viewer, left, right: f32) -> f32 {
 // the distance to a neighbor, keeping the picture where it is on screen.
 @(private = "file")
 cross_boundaries :: proc(v: ^Viewer, threshold: f32) {
-	if len(v.paths) < 2 do return
+	if v.n < 2 do return
 	for {
 		if v.offset > 0 {
 			d := slot_distance(v, aspect_of(v, wrap(v, v.cur - 1)), aspect_of(v, v.cur))
@@ -345,7 +425,7 @@ on_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) {
 	// The OS momentum stream is ignored: we run our own after release.
 	if se.momentum != .None do return
 
-	if se.phase == .Began && len(v.paths) > 1 do begin_swipe(v)
+	if se.phase == .Began && v.n > 1 do begin_swipe(v)
 	if v.state != .Tracking do return
 
 	switch se.phase {
@@ -421,7 +501,7 @@ stop_strip :: proc(v: ^Viewer) {
 // image in from where it sat in the strip.
 @(private = "file")
 navigate :: proc(v: ^Viewer, dir: int) {
-	if len(v.paths) < 2 || v.state == .Tracking do return
+	if v.n < 2 || v.state == .Tracking do return
 	if v.state == .Momentum do v.velocity = 0
 	v.strip_visible = true // before go(), so the image we leave stays opaque
 	// Offset is capped at one slot so key repeat can't outrun the drawn slots.
@@ -464,10 +544,14 @@ update_strip :: proc(v: ^Viewer, dt: f32) {
 
 @(private = "file")
 render :: proc(v: ^Viewer) {
+	if v.n == 0 {
+		render_scan_screen(v)
+		return
+	}
 	defer gfx.frame_end(&v.r)
 	if !gfx.frame_begin(&v.r, CLEAR_COLOR) do return
 
-	if (!v.strip_visible && v.side_fade == 0) || len(v.paths) < 2 {
+	if (!v.strip_visible && v.side_fade == 0) || v.n < 2 {
 		draw_image(v, v.cur, 0)
 		return
 	}
@@ -503,8 +587,23 @@ render :: proc(v: ^Viewer) {
 }
 
 @(private = "file")
-draw_image :: proc(v: ^Viewer, i: int, center_x: f32, opacity: f32 = 1) {
-	s, ok := v.slots[i]
+render_scan_screen :: proc(v: ^Viewer) {
+	p := library.scan_progress(&v.scan)
+	if p.done || p.seconds >= SCAN_SCREEN_DELAY {
+		layout_scan_screen(&v.text, p, v.pix_w, v.pix_h, v.pix_w / v.pts_w)
+	}
+	ui.flush(&v.text, &v.r)
+	defer gfx.frame_end(&v.r)
+	if !gfx.frame_begin(&v.r, CLEAR_COLOR) {
+		ui.discard(&v.text)
+		return
+	}
+	ui.render(&v.text, &v.r, v.pix_w, v.pix_h)
+}
+
+@(private = "file")
+draw_image :: proc(v: ^Viewer, pos: int, center_x: f32, opacity: f32 = 1) {
+	s, ok := v.slots[id_at(v, pos)]
 	if !ok || s.tex.handle == nil || opacity <= 0 do return
 	gfx.draw_quad(&v.r, s.tex, {center_x, 0, ndc_width(v, s.aspect) / 2, ndc_height(v, s.aspect) / 2}, opacity)
 }

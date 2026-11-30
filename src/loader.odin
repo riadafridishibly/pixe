@@ -9,11 +9,12 @@ import SDL "vendor:sdl3"
 
 // Decodes on a worker pool and hands finished images to the main thread,
 // which owns the GPU. With a device, workers decode straight into a GPU
-// staging buffer; without one (the bench), into a heap buffer. Phase 0 keeps it simple: FIFO queue, requests issued
-// nearest-first, stale results dropped on arrival.
+// staging buffer; without one (the bench), into a heap buffer. Phase 0 keeps
+// it simple: FIFO queue, requests issued nearest-first, stale results dropped
+// on arrival.
 
 Decode_Result :: struct {
-	index:         int,
+	id:            int, // library entry id
 	err:           decode.Error,
 	w, h:          int,
 	src_w, src_h:  int,
@@ -36,8 +37,9 @@ Loader :: struct {
 	wake_type: u32, // SDL user event pushed when a result is ready; 0 = don't wake
 	device:    ^SDL.GPUDevice,
 
-	// Jobs further than `radius` (circularly, over `count` images) from
-	// `center` are skipped when a worker picks them up. radius 0 disables it.
+	// Jobs whose position is further than `radius` (circularly, over `count`
+	// images) from `center` are skipped when a worker picks them up. radius 0
+	// disables it.
 	center:    int, // atomic
 	count:     int,
 	radius:    int,
@@ -47,8 +49,9 @@ Loader :: struct {
 @(private = "file")
 Job :: struct {
 	loader: ^Loader,
-	path:   string,
-	index:  int,
+	path:   string, // owned
+	id:     int,
+	pos:    int,
 	max_px: int,
 }
 
@@ -73,10 +76,12 @@ loader_destroy :: proc(l: ^Loader) {
 	delete(l.done)
 }
 
-loader_request :: proc(l: ^Loader, path: string, index: int, max_px: int) {
+// Queues a decode of entry `id`, which sits at `pos` in the view order. The
+// loader takes ownership of `path` (context.allocator).
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int) {
 	job := new(Job)
-	job^ = {l, path, index, max_px}
-	thread.pool_add_task(&l.pool, context.allocator, run_job, job, index)
+	job^ = {l, path, id, pos, max_px}
+	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
 // Moves finished results into `out`. The caller owns their pixels.
@@ -89,12 +94,15 @@ loader_drain :: proc(l: ^Loader, out: ^[dynamic]Decode_Result) {
 @(private = "file")
 run_job :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
-	defer free(job, task.allocator)
+	defer {
+		delete(job.path, task.allocator)
+		free(job, task.allocator)
+	}
 	l := job.loader
 
 	res: Decode_Result
-	if is_stale(l, job.index) {
-		res = {index = job.index, skipped = true}
+	if is_stale(l, job.pos) {
+		res = {id = job.id, skipped = true}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -113,16 +121,16 @@ run_job :: proc(task: thread.Task) {
 }
 
 @(private = "file")
-is_stale :: proc(l: ^Loader, index: int) -> bool {
+is_stale :: proc(l: ^Loader, pos: int) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
 	if l.radius <= 0 || l.count == 0 do return false
-	d := ((index - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
+	d := ((pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
 	return min(d, l.count - d) > l.radius
 }
 
 @(private = "file")
 decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
-	res.index = job.index
+	res.id = job.id
 	j, err := decode.jpeg_open(job.path, job.max_px)
 	if err != .None {
 		res.err = err
