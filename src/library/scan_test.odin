@@ -100,11 +100,18 @@ overlapping_arguments :: proc(t: ^testing.T) {
 		testing.expect(t, os.symlink(lib, link) == nil)
 		testing.expect(t, slice.equal(names_found({lib, link}), AB))
 		testing.expect(t, slice.equal(names_found({link, b}), AB))
-		// An image argument that links to an image the walk lists.
-		best := fmt.tprintf("%s/best.jpg", root)
-		testing.expect(t, os.symlink(b, best) == nil)
-		testing.expect(t, slice.equal(names_found({lib, best}), AB))
-		testing.expect(t, slice.equal(names_found({b, best}), []string{"b.jpg"}))
+		// The walk lists a link under its own name, wherever it points, and
+		// counts a cache tag only if it is a file, not a link.
+		links := fmt.tprintf("%s/links", root)
+		for d in ([]string{"in", "tagged"}) {
+			testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", links, d)) == nil)
+		}
+		fav := fmt.tprintf("%s/in/fav.jpg", links)
+		testing.expect(t, os.symlink(fmt.tprintf("%s/e.jpg", libx), fav) == nil)
+		p := fmt.tprintf("%s/tagged/p.jpg", links)
+		testing.expect(t, os.write_entire_file(p, []u8{}) == nil)
+		testing.expect(t, os.symlink(tag, fmt.tprintf("%s/tagged/%s", links, CACHE_TAG)) == nil)
+		testing.expect(t, slice.equal(names_found({links, fav, p}), []string{"fav.jpg", "p.jpg"}))
 
 		// A folder the walk can pass through but not list: its image
 		// argument stays. (As root, the walk lists it anyway.)
