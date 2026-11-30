@@ -81,7 +81,8 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 	// Like the Swift app: 75% of the focused screen's usable area, centered.
 	// SDL on its own would always open on the primary display.
 	area := SDL.Rect{0, 0, 1707, 1067}
-	_ = SDL.GetDisplayUsableBounds(initial_display(), &area)
+	display := initial_display()
+	_ = SDL.GetDisplayUsableBounds(display, &area)
 	w, h := area.w * 3 / 4, area.h * 3 / 4
 	v.window = SDL.CreateWindow("pixe", w, h, {.RESIZABLE, .HIGH_PIXEL_DENSITY, .HIDDEN})
 	if v.window == nil {
@@ -99,7 +100,8 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 
 	v.display_px = 2560
 	v.refresh_hz = 60
-	if dm := SDL.GetCurrentDisplayMode(SDL.GetDisplayForWindow(v.window)); dm != nil {
+	// From the chosen display, not the window: the move may not have landed yet.
+	if dm := SDL.GetCurrentDisplayMode(display); dm != nil {
 		v.display_px = int(f32(max(dm.w, dm.h)) * dm.pixel_density)
 		if dm.refresh_rate > 0 do v.refresh_hz = dm.refresh_rate
 	}
@@ -134,12 +136,13 @@ run_viewer :: proc(paths: []string, start: int, opts: Options) -> bool {
 		dt := f32(min(time.duration_seconds(time.tick_diff(last, now)), 1.0 / 30))
 		last = now
 		animating := is_animating(&v)
+		strip_moving := v.state == .Momentum || v.state == .Settling
 		update_strip(&v, dt)
 
 		if v.dirty || animating {
 			v.dirty = false
 			render(&v)
-			track_frame(&v, animating)
+			track_frame(&v, strip_moving) // fades alone don't count
 		}
 	}
 	return true
@@ -229,6 +232,9 @@ aspect_of :: proc(v: ^Viewer, i: int) -> f32 {
 @(private = "file")
 go :: proc(v: ^Viewer, dir: int) {
 	v.cur = wrap(v, v.cur + dir)
+	// Opacity goes by slot (center opaque, sides faded), so finish the fade
+	// when images change slots; otherwise they'd jump between the two.
+	if v.strip_visible do v.side_fade = 1
 	refresh_neighbors(v)
 	set_title(v)
 }
@@ -417,6 +423,7 @@ stop_strip :: proc(v: ^Viewer) {
 navigate :: proc(v: ^Viewer, dir: int) {
 	if len(v.paths) < 2 || v.state == .Tracking do return
 	if v.state == .Momentum do v.velocity = 0
+	v.strip_visible = true // before go(), so the image we leave stays opaque
 	// Offset is capped at one slot so key repeat can't outrun the drawn slots.
 	if dir > 0 {
 		d := slot_distance(v, aspect_of(v, v.cur), aspect_of(v, wrap(v, v.cur + 1)))
@@ -428,8 +435,6 @@ navigate :: proc(v: ^Viewer, dir: int) {
 		v.offset = max(v.offset - d, -d)
 	}
 	v.state = .Settling
-	v.strip_visible = true
-	v.side_fade = 1 // the image we just left is now a neighbor; keep it opaque
 }
 
 @(private = "file")
