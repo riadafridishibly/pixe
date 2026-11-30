@@ -28,9 +28,6 @@ ROW_HEIGHT_MAX :: 480
 ROW_ZOOM_STEP :: 1.15
 GRID_GAP :: 4
 GRID_PADDING :: 8
-HEADER_HEIGHT :: 32
-HEADER_TEXT :: 13
-SECTION_GAP :: 12
 SELECTION_RING :: 3
 WHEEL_LINE :: 40 // points per line of a notched wheel
 COAST_FRICTION :: 0.97 // velocity kept per 1/60 s after the fingers lift
@@ -76,6 +73,9 @@ Grid :: struct {
 	lo, hi:      int, // positions kept and wanted from the loader
 	refresh:     bool, // look for thumbnails to request
 	logged:      map[int]bool, // entry ids whose thumbnail failure was logged
+	roots:       [dynamic]Root, // where section paths start
+	home:        string, // absolute; "" if unknown
+	home_name:   string, // its own name, shown after its icon
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -83,6 +83,7 @@ grid_init :: proc(v: ^Viewer) {
 	v.grid.folders = v.opts.folders
 	v.grid.dirty = true
 	v.grid.lo, v.grid.hi = 0, -1
+	roots_init(v)
 }
 
 grid_destroy :: proc(v: ^Viewer) {
@@ -93,6 +94,7 @@ grid_destroy :: proc(v: ^Viewer) {
 	delete(g.logged)
 	delete(g.aspects)
 	feed.destroy(&g.feed)
+	roots_destroy(v)
 }
 
 // Records an image's upright aspect ratio, from any decode.
@@ -220,8 +222,8 @@ scroll_to_selection :: proc(v: ^Viewer, animate := true) {
 	r := feed.cell(f, v.cur)
 	top, bottom := r.y - GRID_GAP, r.y + r.h + GRID_GAP
 	// Show the section's header along with its first row, and the padding
-	// above the first row of all.
-	if g.folders && feed.in_first_row(f, v.cur) do top = r.y - HEADER_HEIGHT - GRID_GAP
+	// above the first row of all. Other rows stay clear of the pinned header.
+	if g.folders do top -= HEADER_HEIGHT if feed.in_first_row(f, v.cur) else PINNED_HEIGHT
 	if f.row_of[v.cur] == 0 do top = 0
 	g.coasting = false
 	from := g.target if g.animating else g.scroll
@@ -393,6 +395,7 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift: bool) -> bool {
 
 // A click selects; a double click opens. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
+	if click_pinned(v, y) do return
 	pos := feed.hit(&v.grid.feed, x, y + v.grid.scroll)
 	if pos < 0 do return
 	select(v, pos)
@@ -508,7 +511,7 @@ render_grid :: proc(v: ^Viewer) {
 		b := f.blocks[bi]
 		y0, y1 := px(b.y - g.scroll, scale), px(b.y + b.h - g.scroll, scale)
 		if b.kind == .Header {
-			layout_header(v, f.sections[b.index], y0, y1)
+			layout_header(v, b.index, y0, y1)
 			continue
 		}
 		row := f.rows[b.index]
@@ -524,6 +527,7 @@ render_grid :: proc(v: ^Viewer) {
 			if p == v.cur do ring(v, x0, y0, x1, y1, px(SELECTION_RING, scale))
 		}
 	}
+	layout_pinned(v)
 
 	ui.flush(&v.text, &v.r)
 	defer gfx.frame_end(&v.r)
@@ -557,20 +561,4 @@ ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32) {
 	ui.rect(&v.text, x0, y1 - w, x1, y1, c)
 	ui.rect(&v.text, x0, y0 + w, x0 + w, y1 - w, c)
 	ui.rect(&v.text, x1 - w, y0 + w, x1, y1 - w, c)
-}
-
-// The folder's path, for now. Breadcrumbs come with the Clay layer (#39).
-@(private = "file")
-layout_header :: proc(v: ^Viewer, s: feed.Section, y0, y1: f32) {
-	if v.list == nil || s.count == 0 do return
-	scale := v.pix_w / v.pts_w
-	size := math.round(HEADER_TEXT * scale)
-	pad := math.round(GRID_PADDING * scale)
-	dir := v.list.dirs[v.list.entries[id_at(v, s.first)].dir]
-	count := fmt.tprintf("%d", s.count)
-	cw := ui.width(&v.text, count, size)
-	y := math.round((y0 + y1) / 2 - ui.line_height(&v.text, size) / 2)
-	gap := math.round(16 * scale)
-	ui.text(&v.text, pad, y, ui.fit_left(&v.text, dir, size, v.pix_w - 2 * pad - cw - gap), size, ui.FG)
-	ui.text(&v.text, v.pix_w - pad, y, count, size, ui.DIM, .Right)
 }
