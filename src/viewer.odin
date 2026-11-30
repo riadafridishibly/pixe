@@ -96,6 +96,7 @@ Viewer :: struct {
 	cur:           int, // position of the current image
 	slots:         map[int]Slot, // by entry id
 	requested:     map[int]bool, // by entry id
+	warned:        map[int]bool, // entry ids whose decode warning was logged
 	title_at:      time.Tick,
 	loader:        Loader,
 	results:       [dynamic]Decode_Result,
@@ -468,6 +469,11 @@ process_results :: proc(v: ^Viewer) {
 		// Known sizes keep their shape in the strip; failed slots aren't retried.
 		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
+		// Once per image, though its slot may be dropped and decoded again.
+		if r.warning != "" && !(r.id in v.warned) {
+			v.warned[r.id] = true
+			log.warnf("%s: %s", path_of(v, r.id, context.temp_allocator), r.warning)
+		}
 		if r.err != .None {
 			log.warnf("%s: %s %s", path_of(v, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
 			v.slots[r.id] = {aspect = aspect, err = r.err, detail = r.detail}

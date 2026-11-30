@@ -16,16 +16,20 @@ foreign tj {
 	tj3Init :: proc(init_type: c.int) -> rawptr ---
 	tj3Destroy :: proc(h: rawptr) ---
 	tj3Get :: proc(h: rawptr, param: c.int) -> c.int ---
+	tj3Set :: proc(h: rawptr, param: c.int, value: c.int) -> c.int ---
 	tj3DecompressHeader :: proc(h: rawptr, buf: [^]u8, size: c.size_t) -> c.int ---
 	tj3SetScalingFactor :: proc(h: rawptr, f: Scaling_Factor) -> c.int ---
 	tj3Decompress8 :: proc(h: rawptr, buf: [^]u8, size: c.size_t, dst: [^]u8, pitch: c.int, pf: c.int) -> c.int ---
 	tj3GetErrorCode :: proc(h: rawptr) -> c.int ---
 	tj3GetErrorStr :: proc(h: rawptr) -> cstring ---
+	tj3GetICCProfile :: proc(h: rawptr, buf: ^[^]u8, size: ^c.size_t) -> c.int ---
+	tj3Free :: proc(p: rawptr) ---
 }
 
 @(private) TJINIT_DECOMPRESS :: 1
 @(private) TJPARAM_JPEGWIDTH :: 5
 @(private) TJPARAM_JPEGHEIGHT :: 6
+@(private) TJPARAM_SAVEMARKERS :: 25
 @(private) TJPF_RGBA :: 7
 @(private) TJERR_WARNING :: 0
 
@@ -67,6 +71,8 @@ Jpeg :: struct {
 	w, h:         int, // output size after DCT scaling
 	src_w, src_h: int,
 	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
+	icc:          []u8, // embedded ICC profile, owned; nil if there is none
+	warning:      string, // owned; a problem that didn't stop the image from opening
 }
 
 // Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side is still at
@@ -91,8 +97,17 @@ jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Er
 	j = Jpeg{handle = h, data = data}
 	if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
 		detail = strings.clone_from_cstring(tj3GetErrorStr(h))
-		jpeg_close(&j)
-		return {}, .Header, detail
+		// TJPARAM_SAVEMARKERS defaults to 2, which reads the ICC profile, and
+		// a damaged set of ICC markers fails the whole header. Retry without
+		// reading markers; the image is then shown without its profile.
+		tj3Set(h, TJPARAM_SAVEMARKERS, 0)
+		if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
+			jpeg_close(&j)
+			return {}, .Header, detail
+		}
+		j.warning = strings.concatenate({"color profile is damaged, showing it as sRGB (", detail, ")"})
+		delete(detail)
+		detail = ""
 	}
 	j.src_w, j.src_h = int(tj3Get(h, TJPARAM_JPEGWIDTH)), int(tj3Get(h, TJPARAM_JPEGHEIGHT))
 	if j.src_w <= 0 || j.src_h <= 0 {
@@ -119,6 +134,7 @@ jpeg_open :: proc(path: string, max_px: int, limit_px := 0) -> (j: Jpeg, err: Er
 		}
 	}
 	j.orientation = jpeg_orientation(data)
+	j.icc = jpeg_icc(h)
 	tj3SetScalingFactor(h, {1, c.int(denom)})
 	j.w, j.h = scaled(j.src_w, denom), scaled(j.src_h, denom)
 	return j, .None, ""
@@ -139,5 +155,21 @@ jpeg_decode :: proc(j: ^Jpeg, dst: []u8) -> (err: Error, detail: string) {
 jpeg_close :: proc(j: ^Jpeg) {
 	if j.handle != nil do tj3Destroy(j.handle)
 	delete(j.data)
+	delete(j.icc)
+	delete(j.warning)
 	j^ = {}
+}
+
+// Copies the ICC profile that tj3DecompressHeader extracted from the APP2
+// markers (TJPARAM_SAVEMARKERS defaults to 2). Returns nil when there is none.
+@(private)
+jpeg_icc :: proc(h: rawptr) -> []u8 {
+	buf: [^]u8
+	size: c.size_t
+	if tj3GetICCProfile(h, &buf, &size) != 0 || buf == nil do return nil
+	defer tj3Free(buf)
+	if size == 0 do return nil
+	icc := make([]u8, int(size))
+	copy(icc, buf[:size])
+	return icc
 }

@@ -20,6 +20,8 @@ Decode_Result :: struct {
 	w, h:          int,
 	src_w, src_h:  int,
 	orientation:   int, // EXIF, 1-8
+	icc:           []u8, // embedded ICC profile, owned; nil if there is none
+	warning:       string, // owned; a problem that didn't stop the decode
 	full:          bool, // a full-size request (max_px 0), not a display-size one
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
@@ -31,6 +33,10 @@ result_destroy :: proc(l: ^Loader, r: ^Decode_Result) {
 	release_pixels(l, r)
 	delete(r.detail)
 	r.detail = ""
+	delete(r.icc)
+	r.icc = nil
+	delete(r.warning)
+	r.warning = ""
 }
 
 @(private = "file")
@@ -150,6 +156,8 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	defer decode.jpeg_close(&j)
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
+	res.icc, j.icc = j.icc, nil
+	res.warning, j.warning = j.warning, ""
 
 	dst: []u8
 	if l.device != nil {

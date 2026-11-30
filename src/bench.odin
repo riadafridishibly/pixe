@@ -46,6 +46,7 @@ run_bench :: proc(opts: Options) -> bool {
 				fmt.eprintfln("%s: %s %s", library.path(list, r.id, context.temp_allocator), decode.error_message(r.err), r.detail)
 				failed += 1
 			} else {
+				if r.warning != "" do fmt.eprintfln("%s: %s", library.path(list, r.id, context.temp_allocator), r.warning)
 				append(&times, r.decode_ms)
 				pixels += r.w * r.h
 			}
