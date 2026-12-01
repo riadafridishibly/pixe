@@ -197,11 +197,12 @@ heic_damaged :: proc(t: ^testing.T) {
 
 @(test)
 cgbi_png :: proc(t: ^testing.T) {
-	// Two pixels, red then blue, stored as BGRA.
-	data := make_png(2, 1, 8, 6, {0, 0, 255, 255, 255, 0, 0, 255}, {cgbi = true})
+	// Red, blue, then red at half alpha, stored as premultiplied BGRA.
+	data := make_png(3, 1, 8, 6, {0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 128, 128}, {cgbi = true})
 	if !testing.expect_value(t, sniff(data[:SNIFF_LEN]), Format.Cgbi) do return
 	{
-		_, perr, pdetail := png_open_data(slice.clone(data))
+		pimg, perr, pdetail := png_open_data(slice.clone(data))
+		defer image_close(&pimg)
 		defer delete(pdetail)
 		testing.expect(t, perr != .None, "libpng opened a CgBI PNG")
 	}
@@ -210,9 +211,10 @@ cgbi_png :: proc(t: ^testing.T) {
 	defer image_close(&img)
 	defer delete(detail)
 	if !testing.expect_value(t, err, Error.None) do return
-	testing.expect_value(t, img.w, 2)
+	testing.expect_value(t, img.w, 3)
 	testing.expect_value(t, img.h, 1)
 	px := decode_all(t, &img)
 	close_to(t, {px[0], px[1], px[2], px[3]}, {255, 0, 0, 255}, 1)
 	close_to(t, {px[4], px[5], px[6], px[7]}, {0, 0, 255, 255}, 1)
+	close_to(t, {px[8], px[9], px[10], px[11]}, {255, 0, 0, 128}, 2)
 }

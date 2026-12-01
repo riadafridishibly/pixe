@@ -40,7 +40,7 @@ foreign imageio {
 // Each call below runs in an autorelease pool: ImageIO autoreleases objects
 // internally, and the loader's worker threads have no pool to drain them.
 
-// Opens HEIC or JPEG 2000 bytes, which the Image takes over
+// Opens HEIC, JPEG 2000 or CgBI PNG bytes, which the Image takes over
 // (context.allocator), sized as png_open_data does. A smaller size comes
 // from ImageIO's scaled decode, which runs here; full size decodes in
 // imageio_decode.

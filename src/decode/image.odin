@@ -4,8 +4,8 @@ import "core:os"
 import "core:strings"
 
 // Picks the decoder from a file's first bytes rather than its name: JPEG,
-// PNG, HEIC, JPEG 2000, or a TIFF-based RAW file, shown through its
-// embedded JPEG preview.
+// PNG (Apple's CgBI variant on macOS), HEIC, JPEG 2000, or a TIFF-based RAW
+// file, shown through its embedded JPEG preview.
 
 Format :: enum u8 {
 	Unknown,
@@ -111,7 +111,7 @@ image_close :: proc(img: ^Image) {
 }
 
 // Size and orientation as jpeg_header gives them, for a JPEG, a PNG, a
-// HEIC, a JPEG 2000 or a RAW file's preview.
+// CgBI PNG, a HEIC, a JPEG 2000 or a RAW file's preview.
 image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -137,8 +137,8 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	return
 }
 
-// Opens a JPEG, a PNG, a HEIC, a JPEG 2000, or a RAW file's embedded
-// preview, sized as jpeg_open or png_open_data does. For a RAW
+// Opens a JPEG, a PNG, a CgBI PNG, a HEIC, a JPEG 2000, or a RAW file's
+// embedded preview, sized as jpeg_open or png_open_data does. For a RAW
 // file only the preview is read, with the RAW's orientation. With `exif`,
 // also reads the file's camera details into img.exif: from the file already
 // in memory, or from the RAW's IFDs.
