@@ -74,6 +74,9 @@ if [[ $mode == test ]]; then
 	exit
 fi
 odin build src -out:build/pixe "${flags[@]}"
+# Release builds carry no symbols: the symbol table (mostly mangled Rust names
+# and debug-map entries for Rust's prebuilt std) is about a third of the file.
+[[ $mode != debug ]] && strip build/pixe
 
 case $mode in
 	run) exec build/pixe "$@" ;;
