@@ -166,6 +166,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	// The walk starts first and runs while the window and GPU come up.
 	v.scan.hidden = opts.hidden
 	v.scan.no_skip = opts.no_skip
+	v.scan.min_size = opts.min_size
 	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads, opts.remotes[:])
 	defer library.scan_destroy(&v.scan)
 	v.scanning = true

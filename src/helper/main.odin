@@ -2,7 +2,7 @@
 // for Linux and linked statically against musl (build.sh), so it runs
 // whatever libc the host has. src/remote uploads it and starts it.
 //
-//   pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive]
+//   pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive] [--min-size=N]
 //
 // writes REMOTE_MAGIC, then the scan records in src/library/remote.odin. The
 // folder is hex-encoded so no shell between here and pixe has to quote it.
@@ -39,7 +39,7 @@ main :: proc() {
 }
 
 usage :: proc() -> ! {
-	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive] | serve -")
+	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive] [--min-size=N] | serve -")
 	os.exit(2)
 }
 

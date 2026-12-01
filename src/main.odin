@@ -24,6 +24,8 @@ options:
   --no-recursive    only read the top level of each folder
   --hidden          also scan files and folders whose names start with "."
   --no-skip         also scan node_modules, .app bundles and the like
+  --min-size=SIZE   leave out images smaller than SIZE bytes (20k, 1m), such
+                    as icons; images named on the command line still open
   -j N              threads that scan folders (default: one per core, up to 16)
   --strip-gap=PTS   gap between images while swiping (default 20)
   --thumb-size=PTS  thumbnail row height (default 200)
@@ -47,6 +49,7 @@ Options :: struct {
 	no_recursive: bool,
 	hidden:       bool,
 	no_skip:      bool,
+	min_size:     i64,
 	size:         int,
 	threads:      int,
 	scan_threads: int,
@@ -101,6 +104,9 @@ main :: proc() {
 			opts.cache = false
 		case arg == "--clean-cache":
 			opts.clean_cache = true
+		case strings.has_prefix(arg, "--min-size="):
+			ok: bool
+			if opts.min_size, ok = library.parse_size(arg[len("--min-size="):]); !ok do bad_option(arg)
 		case strings.has_prefix(arg, "--cache-dir="):
 			opts.cache_dir = arg[len("--cache-dir="):]
 			if opts.cache_dir == "" do bad_option(arg)

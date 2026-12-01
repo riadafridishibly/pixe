@@ -9,11 +9,11 @@ import "core:testing"
 // Run with ./build.sh test.
 
 @(private = "file")
-names_found :: proc(args: []string, recursive := true, hidden := false, no_skip := false) -> []string {
+names_found :: proc(args: []string, recursive := true, hidden := false, no_skip := false, min_size: i64 = 0) -> []string {
 	// The scan's threads free what scan_start allocates with their own
 	// context, which is the plain heap, not the test runner's allocator.
 	context.allocator = runtime.heap_allocator()
-	s := Scanner{hidden = hidden, no_skip = no_skip}
+	s := Scanner{hidden = hidden, no_skip = no_skip, min_size = min_size}
 	scan_start(&s, args, recursive)
 	scan_wait(&s)
 	out := make([dynamic]string, context.temp_allocator)
@@ -67,6 +67,29 @@ walk_skips_dependency_folders :: proc(t: ^testing.T) {
 	nm := fmt.tprintf("%s/web/node_modules", root)
 	testing.expect(t, slice.equal(names_found({nm}), []string{"a.png"}))
 	testing.expect(t, slice.equal(names_found({root, nm}), []string{"a.png", "c.jpg", "e.jpg"}))
+}
+
+// --min-size leaves small images out of a walk, but not image arguments.
+@(test)
+walk_skips_small_images :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root := fmt.tprintf("%s/pixe-min-size-test", base)
+	_ = os.remove_all(root)
+	defer os.remove_all(root)
+	testing.expect(t, os.make_directory_all(root) == nil)
+	for f in ([]struct {
+			name: string,
+			size: int,
+		}{{"icon.png", 99}, {"edge.jpg", 100}, {"photo.jpg", 5000}}) {
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, f.name), make([]u8, f.size, context.temp_allocator)) == nil)
+	}
+	ALL :: []string{"edge.jpg", "icon.png", "photo.jpg"}
+	testing.expect(t, slice.equal(names_found({root}), ALL))
+	testing.expect(t, slice.equal(names_found({root}, min_size = 100), []string{"edge.jpg", "photo.jpg"}))
+	icon := fmt.tprintf("%s/icon.png", root)
+	testing.expect(t, slice.equal(names_found({root, icon}, min_size = 100), ALL))
+	// One image opens with its folder behind it; the folder is filtered.
+	testing.expect(t, slice.equal(names_found({icon}, min_size = 1000), []string{"icon.png", "photo.jpg"}))
 }
 
 // Overlapping arguments list each image once (#53).

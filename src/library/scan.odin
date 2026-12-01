@@ -36,6 +36,7 @@ Scanner :: struct {
 	on_folder:   proc(dir: string, names: []Found),
 	hidden:      bool, // also walk names starting with "."; set before scan_start
 	no_skip:     bool, // also walk the folders skip_dir leaves out; set before scan_start
+	min_size:    i64, // bytes; the walk leaves out smaller images; set before scan_start
 	recursive:   bool, // scan_start's
 
 	mutex:       sync.Mutex,

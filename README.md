@@ -92,6 +92,7 @@ The helper is built with zig, and the C libraries it links (libjpeg-turbo, libpn
 | `--no-recursive` | Read only the top level of each folder |
 | `--hidden` | Also scan files and folders whose names start with `.` (`._` files from macOS are always skipped) |
 | `--no-skip` | Also scan `node_modules`, `.app` bundles and the other folders listed above |
+| `--min-size=SIZE` | Leave out images smaller than `SIZE` bytes, such as icons; takes `k` and `m` (`20k`, `1m`). Images named on the command line still open |
 | `-j N` | Threads that scan folders (default: one per core, up to 16) |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |
