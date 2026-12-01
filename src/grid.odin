@@ -775,6 +775,8 @@ render_grid :: proc(v: ^Viewer) {
 			t, ok := g.thumbs[id]
 			if ok && t.tex.handle != nil {
 				rect := gfx.Rect{(x0 + x1) / v.pix_w - 1, 1 - (top + bottom) / v.pix_h, (x1 - x0) / v.pix_w, (bottom - top) / v.pix_h}
+				// A GIF under the pointer plays (gif_player.odin).
+				if pt, playing := gif_player_texture(v, id); playing && !folder do t.tex = pt
 				append(&draws, Thumb_Draw{t.tex, rect, crop_uv(t, (x1 - x0) / (bottom - top)), t.transform})
 			} else {
 				ui.rect(&v.text, x0, top, x1, bottom, ui.Color{1, 0.45, 0.35, 0.18} if ok && t.err != .None else ui.TRACK)

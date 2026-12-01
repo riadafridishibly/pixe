@@ -9,9 +9,10 @@ import "gfx"
 import "library"
 import SDL "vendor:sdl3"
 
-// Plays the current image when it is an animated GIF. The slot keeps showing
-// the first frame from the loader; the player draws over it with its own
-// texture at the GIF's size. Frames are decoded one ahead, as tasks on the
+// Plays an animated GIF: the current image in image mode, or the tile under
+// the pointer in the grid. The slot or thumbnail keeps showing the first
+// frame; the player draws over it with its own texture at the GIF's size,
+// which mipmaps shrink for a tile. Frames are decoded one ahead, as tasks on the
 // loader's pool: each composites the next frame onto the player's canvas and
 // stages only the area that changed. The main thread copies that into the
 // texture when the frame is due, and the main loop's wait ends then rather
@@ -49,16 +50,20 @@ Gif_Player :: struct {
 	canvas:    []u8,
 }
 
-// Plays the current image in image mode when it is a GIF on this machine.
-// It starts once the strip is at rest and its first frame is shown, so
-// images passed on the way aren't read, and keeps playing while the strip
-// moves until another image becomes the current one.
+// Plays what target picks when it is a GIF on this machine. It starts once
+// the strip or grid is at rest and the first frame is shown, so images
+// passed on the way aren't read, and keeps playing while they move until
+// the target changes. Opening the hovered tile keeps it playing.
 gif_player_sync :: proc(v: ^Viewer) {
-	id := id_at(v, v.cur) if v.mode == .Image && v.n > 0 else -1
+	id, at_rest := target(v)
 	if v.player != nil && v.player.id == id do return
 	gif_player_stop(v)
-	if id < 0 || v.state != .Idle do return
-	if s, ok := v.slots[id]; !ok || s.tex.handle == nil do return
+	if id < 0 || !at_rest do return
+	if v.mode == .Image {
+		if s, ok := v.slots[id]; !ok || s.tex.handle == nil do return
+	} else {
+		if t, ok := v.grid.thumbs[id]; !ok || t.tex.handle == nil do return
+	}
 	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines
 	path := path_of(v, id)
 	if !library.is_gif(path) {
@@ -68,6 +73,23 @@ gif_player_sync :: proc(v: ^Viewer) {
 	p := new(Gif_Player)
 	p^ = {id = id, device = v.r.device, wake_type = v.loader.wake_type, path = path}
 	v.player = p
+}
+
+// The entry to play: the current image, or the photo tile under the pointer.
+// at_rest: the strip or grid isn't moving, so it may start.
+@(private = "file")
+target :: proc(v: ^Viewer) -> (id: int, at_rest: bool) {
+	if v.n == 0 do return -1, false
+	switch v.mode {
+	case .Image:
+		return id_at(v, v.cur), v.state == .Idle
+	case .Grid:
+		g := &v.grid
+		// Folder tiles show a cover; they don't play.
+		if v.scanning || g.hover < 0 || g.hover >= cell_count(v) || cell_pos(v, g.hover) < 0 do return -1, false
+		return cell_id(v, g.hover), !(g.animating || g.coasting || g.tracking)
+	}
+	return -1, false
 }
 
 gif_player_stop :: proc(v: ^Viewer) {
