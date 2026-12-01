@@ -29,6 +29,7 @@ PINNED_TEXT :: 13
 PINNED_ROW :: 24
 PINNED_FADE :: 16 // points of scrolling over which the pinned header fades in
 PINNED_BG :: ui.Color{0.08, 0.08, 0.08, 0.92}
+PINNED_HOVER :: ui.Color{0.13, 0.13, 0.13, 0.94} // off its path, where a click scrolls back
 HEADER_COUNT :: 12
 HOME_CRUMB :: "~" // the home folder, drawn as an icon
 
@@ -165,18 +166,24 @@ layout_pinned :: proc(v: ^Viewer) {
 			padding = {left = u16(pad - PATH_PAD), right = u16(pad)},
 			childAlignment = {y = .Center},
 		},
-		backgroundColor = path_fade(PINNED_BG, alpha),
+		backgroundColor = path_fade(PINNED_HOVER if v.grid.pin_hover else PINNED_BG, alpha),
 		border = {color = path_fade(ui.RULE, alpha), width = {bottom = 1}},
 	}) {
 		header_contents(v, "pinned", si, PINNED_TEXT, PINNED_ROW, pad, alpha)
 	}
 }
 
+// Whether y, in view points, is on the pinned header.
+on_pinned :: proc(v: ^Viewer, y: f32) -> bool {
+	_, top, _, ok := pinned_header(v)
+	return ok && y >= top && y < top + PINNED_HEIGHT
+}
+
 // Clicking the pinned header outside its path scrolls back to the top of
 // its section.
 click_pinned :: proc(v: ^Viewer, y: f32) -> bool {
-	si, top, _, ok := pinned_header(v)
-	if !ok || y < top || y >= top + PINNED_HEIGHT do return false
+	if !on_pinned(v, y) do return false
+	si, _, _, _ := pinned_header(v)
 	g := &v.grid
 	f := &g.feed
 	g.target = clamp(f.rows[f.row_of[f.sections[si].first]].y - HEADER_HEIGHT - (SECTION_GAP / 2 if si > 0 else GRID_PADDING), 0, max_scroll(v))

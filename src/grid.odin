@@ -33,6 +33,7 @@ ROW_ZOOM_STEP :: 1.15
 GRID_GAP :: 4
 GRID_PADDING :: 8
 SELECTION_RING :: 3
+TILE_HOVER :: ui.Color{1, 1, 1, 0.1} // over the tile under the pointer
 WHEEL_LINE :: 40 // points per line of a notched wheel
 COAST_FRICTION :: 0.97 // velocity kept per 1/60 s after the fingers lift
 COAST_MIN_SPEED :: 20 // points per second; slower releases don't coast
@@ -95,6 +96,9 @@ Grid :: struct {
 	home_name:   string, // its own name, shown after its icon
 	browse:      Browse, // the folder view
 	paths:       Path_UI, // folder paths over the grid: the folder view's bar and the section headers
+	pointer_in:  bool, // the pointer is in the window; where it is is paths.pointer
+	hover:       int, // the cell under the pointer, -1 for none
+	pin_hover:   bool, // the pointer is on the pinned header, off its path
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -102,6 +106,7 @@ grid_init :: proc(v: ^Viewer) {
 	v.grid.folders = v.opts.folders
 	v.grid.dirty = true
 	v.grid.lo, v.grid.hi = 0, -1
+	v.grid.hover = -1
 	roots_init(v)
 }
 
@@ -512,6 +517,34 @@ grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
 	grid_open(v, c)
 }
 
+grid_motion :: proc(v: ^Viewer, x, y: f32) {
+	v.grid.pointer_in = true
+	path_motion(v, x, y)
+	grid_hover(v)
+}
+
+grid_leave :: proc(v: ^Viewer) {
+	v.grid.pointer_in = false
+	path_leave(v)
+	grid_hover(v)
+}
+
+// Follows the pointer to the tile or pinned header a click would go to.
+// Path segments keep their own hover. Also run each frame, as the grid
+// scrolls under a still pointer.
+@(private = "file")
+grid_hover :: proc(v: ^Viewer) {
+	g := &v.grid
+	x, y := g.paths.pointer.x, g.paths.pointer.y
+	cell, pinned := -1, false
+	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 && !(browsing(v) && y < BAR_HEIGHT) {
+		pinned = on_pinned(v, y)
+		if !pinned do cell = feed.hit(&g.feed, x, y + g.scroll)
+	}
+	if cell != g.hover || pinned != g.pin_hover do v.dirty = true
+	g.hover, g.pin_hover = cell, pinned
+}
+
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
 	if begin {
 		v.grid.pinch_base = v.grid.row_height
@@ -681,6 +714,7 @@ Thumb_Draw :: struct {
 render_grid :: proc(v: ^Viewer) {
 	g := &v.grid
 	f := &g.feed
+	grid_hover(v)
 	scale := v.pix_w / v.pts_w
 	px :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
 	draws := make([dynamic]Thumb_Draw, context.temp_allocator)
@@ -717,6 +751,7 @@ render_grid :: proc(v: ^Viewer) {
 			} else if library.has_raw(v.list, id) {
 				raw_badge(v, x0, y0, x1, y1, scale)
 			}
+			if c == g.hover do ui.rect(&v.text, x0, top, x1, y1, TILE_HOVER)
 			if c == cur do ring(v, x0, top, x1, y1, px(SELECTION_RING, scale))
 		}
 	}

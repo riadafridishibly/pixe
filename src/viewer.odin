@@ -378,7 +378,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		v.grid.tracking = false
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
-		path_leave(v)
+		grid_leave(v)
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
@@ -450,7 +450,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
 	case .MOUSE_MOTION:
 		chrome_motion(v, ev.motion.x, ev.motion.y)
-		path_motion(v, ev.motion.x, ev.motion.y)
+		grid_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
