@@ -508,11 +508,14 @@ grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
 	// A path click moves the grid under the pointer; the rest of a double
 	// click mustn't open whatever is there now. Path clicks themselves always
 	// count, so the up button and segments can be clicked in quick succession.
-	if clicks >= 2 && after_path do return
+	// Clicks keep counting up while they come fast; each second one is a
+	// double click, so clicking on keeps going into folders.
+	double := clicks >= 2 && clicks % 2 == 0
+	if double && after_path do return
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
-	if clicks == 2 do grid_open(v, c)
+	if double do grid_open(v, c)
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
