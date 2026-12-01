@@ -1,8 +1,6 @@
 package main
 
 import "core:os"
-import "core:path/filepath"
-import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -63,7 +61,7 @@ gif_player_sync :: proc(v: ^Viewer) {
 	if s, ok := v.slots[id]; !ok || s.tex.handle == nil do return
 	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines
 	path := path_of(v, id)
-	if !strings.equal_fold(filepath.ext(path), ".gif") {
+	if !library.is_gif(path) {
 		delete(path)
 		return
 	}
