@@ -10,9 +10,10 @@
 //
 //   pixe-remote serve -
 //
-// writes REMOTE_MAGIC, then reads thumbnail and preview requests from stdin
-// and answers each as soon as one of its workers has made it, until stdin
-// ends. Previews go first: one is the image on pixe's screen.
+// writes REMOTE_MAGIC, then reads thumbnail, preview and original requests
+// from stdin and answers each as soon as one of its workers has made it,
+// until stdin ends. Previews and originals go first: they are for the image
+// on pixe's screen.
 package helper
 
 import "core:bufio"
@@ -82,7 +83,7 @@ Request :: struct {
 	id:          int,
 	path:        string, // owned
 	px, quality: int,
-	preview:     bool,
+	kind:        library.Request_Kind,
 }
 
 // Requests not started yet, oldest first: pixe sends the ones nearest the
@@ -106,10 +107,10 @@ serve :: proc() -> ! {
 	br: bufio.Reader
 	bufio.reader_init(&br, os.to_reader(os.stdin), 64 * 1024)
 	for {
-		id, path, px, quality, preview, ok := library.read_thumb_request(&br)
+		id, path, px, quality, kind, ok := library.read_thumb_request(&br)
 		if !ok do break
 		sync.guard(&queue.mutex)
-		append(&queue.previews if preview else &queue.thumbs, Request{id, strings.clone(path), px, quality, preview})
+		append(&queue.thumbs if kind == .Thumb else &queue.previews, Request{id, strings.clone(path), px, quality, kind})
 		sync.cond_signal(&queue.cond)
 		free_all(context.temp_allocator)
 	}
@@ -138,10 +139,15 @@ make_thumbs :: proc() {
 		t: cache.Made_Thumb
 		err: decode.Error
 		detail: string
-		if req.preview {
-			t, err, detail = cache.preview_from_file(req.path, req.px, req.quality)
-		} else {
+		switch req.kind {
+		case .Thumb:
 			t, err, detail = cache.thumb_from_file(req.path, req.px, req.quality)
+		case .Preview:
+			t, err, detail = cache.preview_from_file(req.path, req.px, req.quality)
+		case .Original:
+			rerr: os.Error
+			t.jpeg, rerr = os.read_entire_file(req.path, context.allocator)
+			if rerr != nil do err, detail = .Read, strings.clone(os.error_string(rerr))
 		}
 		if err == .None && t.jpeg == nil do err, detail = .Decode, strings.clone("couldn't compress the image")
 		library.write_thumb_result(&out, {
