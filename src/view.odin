@@ -370,7 +370,7 @@ request_full_size :: proc(v: ^Viewer) {
 		if have >= max(s.src_w, s.src_h) || drawn <= f32(have) do return
 	}
 	id := id_at(v, v.cur)
-	if !v.scanning && library.is_remote(v.list, id) do return // no remote images yet (#57)
+	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines yet (#57)
 	s.full = .Requested
 	s.developing = develop
 	// The file the slot shows, which the switch may have just moved away from.

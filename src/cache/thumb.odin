@@ -41,9 +41,20 @@ Made_Thumb :: struct {
 // sRGB, shrinks it and compresses it at `quality`. The loader and pixe-remote
 // both make thumbnails this way, so a folder on another machine gets the same
 // cache files.
-thumb_from_file :: proc(path: string, thumb_px, quality: int, limit_px := 0) -> (t: Made_Thumb, err: decode.Error, detail: string) {
+thumb_from_file :: proc(path: string, thumb_px, quality: int, limit_px := 0) -> (Made_Thumb, decode.Error, string) {
+	return from_file(path, thumb_px, true, quality, limit_px)
+}
+
+// The same with `long_px` on the long side, never enlarged: what pixe-remote
+// sends for image mode (#57), sized to pixe's screen.
+preview_from_file :: proc(path: string, long_px, quality: int) -> (Made_Thumb, decode.Error, string) {
+	return from_file(path, long_px, false, quality, 0)
+}
+
+@(private = "file")
+from_file :: proc(path: string, px: int, by_short: bool, quality, limit_px: int) -> (t: Made_Thumb, err: decode.Error, detail: string) {
 	j: decode.Jpeg
-	j, err, detail = decode.image_open(path, thumb_px, limit_px, by_short = true)
+	j, err, detail = decode.image_open(path, px, limit_px, by_short = by_short)
 	if err != .None do return
 	defer decode.jpeg_close(&j)
 	t.meta = {i32(j.src_w), i32(j.src_h), u8(j.orientation)}
@@ -59,14 +70,24 @@ thumb_from_file :: proc(path: string, thumb_px, quality: int, limit_px := 0) -> 
 		return {}, err, detail
 	}
 	color.to_srgb(profile, full)
+	sw, sh := preview_size(j.w, j.h, px)
+	if by_short do sw, sh = thumb_size(j.w, j.h, px)
 	ok: bool
-	t.pixels, t.w, t.h, t.jpeg, ok = make_thumb(full, j.w, j.h, thumb_px, quality)
+	t.pixels, t.jpeg, ok = shrink(full, j.w, j.h, sw, sh, quality)
 	if !ok {
 		t.pixels, t.w, t.h = full, j.w, j.h // show it anyway, just don't store it
-	} else if raw_data(t.pixels) != raw_data(full) {
-		delete(full)
+	} else {
+		t.w, t.h = sw, sh
+		if raw_data(t.pixels) != raw_data(full) do delete(full)
 	}
 	return
+}
+
+// `long_px` on the long side, never enlarged.
+@(private = "file")
+preview_size :: proc(w, h, long_px: int) -> (pw, ph: int) {
+	scale := min(1, f64(long_px) / f64(max(w, h)))
+	return max(1, int(f64(w) * scale + 0.5)), max(1, int(f64(h) * scale + 0.5))
 }
 
 made_thumb_destroy :: proc(t: ^Made_Thumb) {
@@ -75,24 +96,24 @@ made_thumb_destroy :: proc(t: ^Made_Thumb) {
 	delete(t.warning)
 }
 
-// Shrinks sRGB RGBA8 `pixels` (w x h) to the stored size, filtering in linear
+// Shrinks sRGB RGBA8 `pixels` (w x h) to sw x sh, filtering in linear
 // light, and compresses the result. `small` is the shrunk image (the input
 // itself when no shrinking was needed); both results are in `allocator`
 // except in that case. On failure nothing is left to free.
-make_thumb :: proc(pixels: []u8, w, h, thumb_px, quality: int, allocator := context.allocator) -> (small: []u8, sw, sh: int, jpeg: []u8, ok: bool) {
-	sw, sh = thumb_size(w, h, thumb_px)
+@(private = "file")
+shrink :: proc(pixels: []u8, w, h, sw, sh, quality: int, allocator := context.allocator) -> (small: []u8, jpeg: []u8, ok: bool) {
 	small = pixels
 	if sw != w || sh != h {
 		small = make([]u8, sw * sh * 4, allocator)
 		if stbir_resize_uint8_srgb(raw_data(pixels), c.int(w), c.int(h), 0, raw_data(small), c.int(sw), c.int(sh), 0, STBIR_RGBA) == nil {
 			delete(small, allocator)
-			return nil, 0, 0, nil, false
+			return nil, nil, false
 		}
 	}
 	jpeg, ok = decode.jpeg_encode(small, sw, sh, quality, allocator)
 	if !ok {
 		if raw_data(small) != raw_data(pixels) do delete(small, allocator)
-		return nil, 0, 0, nil, false
+		return nil, nil, false
 	}
 	return
 }

@@ -73,8 +73,8 @@ fi
 # against musl by zig, so it runs whatever libc the host has. Its C libraries
 # are built by tools/remote-deps.sh (needs cmake), once. pixe embeds both
 # builds. Without zig, pixe is built without them and can't open remote
-# folders.
-rm -rf build/pixe-remote
+# folders. Test runs leave the last builds alone.
+[[ $mode == test ]] || rm -rf build/pixe-remote
 if [[ $mode == test ]]; then
 	:
 elif command -v zig >/dev/null; then

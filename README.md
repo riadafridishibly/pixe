@@ -79,7 +79,9 @@ The window opens right away and shows progress while folders are read. Folders a
 
 `host:dir` lists a folder on a Linux machine (x86-64 or ARM64) over `ssh`, so your `~/.ssh/config`, keys and agent apply. A relative `dir` starts in your home folder there. Pixe copies a small helper, `pixe-remote`, to `~/.cache/pixe` on the host. The helper walks the folder there, which takes about as long as a local scan, and makes the grid's thumbnails there too, so only small thumbnail files cross the network, about 40 KB each. They go into the local disk cache, so a folder you've seen opens from the cache next time. One connection per host is kept open for ten minutes after pixe quits.
 
-This is early ([#57](https://github.com/riadafridishibly/pixe/issues/57)): images don't open in image mode yet.
+In image mode the helper sends a copy of each image sized to your screen, about 0.5–2 MB, for the image shown and three on each side. These aren't kept, so they are sent again on the next visit. A RAW file shows through its embedded preview.
+
+This is early ([#57](https://github.com/riadafridishibly/pixe/issues/57)): zooming in doesn't go past that screen-sized copy, and the info drawer has no camera details for remote images.
 
 The helper is built with zig, and the C libraries it links (libjpeg-turbo, lcms2) with cmake, from source releases `build.sh` downloads once and checks against pinned SHA-256 hashes. nasm gives the x86-64 build its SIMD JPEG decoding. A pixe built without zig can't open remote folders.
 

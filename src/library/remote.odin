@@ -28,7 +28,7 @@ Remote :: struct {
 
 // The helper's first bytes. The number changes with the record format, and
 // is part of the build hash that names the helper on the host anyway.
-REMOTE_MAGIC :: "pixe-remote 2\n"
+REMOTE_MAGIC :: "pixe-remote 3\n"
 
 Remote_Counts :: struct {
 	dirs, files, errors: int,
@@ -42,23 +42,26 @@ Record :: enum u8 {
 	Progress = 'P', // dirs, files, errors, current folder
 	End      = 'E', // dirs, files, errors; the walk is over
 	Thumb    = 'T', // pixe to helper: id, path, short side px, quality
-	Made     = 'M', // helper to pixe: id, error, detail, w, h, orientation, jpeg
+	Preview  = 'V', // pixe to helper: id, path, long side px, quality
+	Made     = 'M', // helper to pixe, for either: id, error, detail, w, h, orientation, jpeg
 }
 
-// A thumbnail from pixe-remote: cache.thumb_from_file's result on the host.
-// `err` is a decode.Error, which this package doesn't know.
+// A thumbnail or preview from pixe-remote: cache.thumb_from_file's or
+// preview_from_file's result on the host. `err` is a decode.Error, which this
+// package doesn't know.
 Thumb_Result :: struct {
 	id:             int,
 	err:            int,
 	detail:         string,
 	w, h:           int, // the original's, before orientation
 	orientation:    int,
-	jpeg:           []u8, // the cache file; empty on error
+	jpeg:           []u8, // the cache file, or the preview; empty on error
 }
 
-write_thumb_request :: proc(rw: ^Record_Writer, id: int, path: string, px, quality: int) {
+// A thumbnail request, or with `preview` one for image mode.
+write_thumb_request :: proc(rw: ^Record_Writer, id: int, path: string, px, quality: int, preview := false) {
 	sync.guard(&rw.mutex)
-	put_u8(rw, u8(Record.Thumb))
+	put_u8(rw, u8(Record.Preview if preview else Record.Thumb))
 	put_int(rw, id)
 	put_str(rw, path)
 	put_int(rw, px)
@@ -81,10 +84,11 @@ write_thumb_result :: proc(rw: ^Record_Writer, t: Thumb_Result) {
 
 // The next request; the path is in the temp allocator. ok is false at the
 // end of the stream or on anything else.
-read_thumb_request :: proc(br: ^bufio.Reader) -> (id: int, path: string, px, quality: int, ok: bool) {
+read_thumb_request :: proc(br: ^bufio.Reader) -> (id: int, path: string, px, quality: int, preview, ok: bool) {
 	tag, err := bufio.reader_read_byte(br)
-	if err != nil || Record(tag) != .Thumb do return
+	if err != nil || (Record(tag) != .Thumb && Record(tag) != .Preview) do return
 	ok = true
+	preview = Record(tag) == .Preview
 	id = get_int(br, &ok)
 	path = get_str(br, &ok)
 	px = get_int(br, &ok)

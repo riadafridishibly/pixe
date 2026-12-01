@@ -88,6 +88,8 @@ Job :: struct {
 	disk:    bool,
 	raw:     bool,
 	develop: bool,
+	data:    []u8, // owned: a preview from another machine to decode instead of `path`
+	meta:    cache.Meta, // its original's size and orientation
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -128,12 +130,21 @@ loader_destroy :: proc(l: ^Loader) {
 // is only echoed back.
 loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false) {
 	job := new(Job)
-	job^ = {l, path, id, pos, max_px, thumb, disk && l.cache != nil, raw, develop}
+	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
-// Hands over a result made elsewhere (a remote thumbnail that failed or was
-// skipped), as if a worker had finished it. Any thread.
+// Queues a display-size decode of a preview made on another machine (#57):
+// sRGB JPEG bytes, which the loader takes over (context.allocator), for an
+// original of meta's size and orientation. `raw` is only echoed back.
+loader_request_data :: proc(l: ^Loader, data: []u8, meta: cache.Meta, id, pos: int, max_px: int, raw := false) {
+	job := new(Job)
+	job^ = {loader = l, id = id, pos = pos, max_px = max_px, raw = raw, data = data, meta = meta}
+	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
+}
+
+// Hands over a result made elsewhere (a remote thumbnail or preview that
+// failed or was skipped), as if a worker had finished it. Any thread.
 loader_post :: proc(l: ^Loader, res: Decode_Result) {
 	{
 		sync.guard(&l.mutex)
@@ -158,6 +169,7 @@ run_job :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
 	defer {
 		delete(job.path, task.allocator)
+		delete(job.data, task.allocator)
 		free(job, task.allocator)
 	}
 	l := job.loader
@@ -221,12 +233,19 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	// Camera details for the info drawer, once per image: not for
 	// thumbnails or the full-size decode that may follow.
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.image_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, exif = !job.thumb && !res.full)
+	limit := gfx.MAX_TEXTURE_PX if l.device != nil else 0
+	if job.data != nil {
+		j, res.err, res.detail = decode.jpeg_open_data(job.data, job.max_px, limit)
+		job.data = nil // the Jpeg has it, even on failure
+	} else {
+		j, res.err, res.detail = decode.image_open(job.path, job.max_px, limit, exif = !job.thumb && !res.full)
+	}
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.exif, res.has_exif = j.exif, j.has_exif
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
+	if job.meta.w > 0 do res.src_w, res.src_h, res.orientation = int(job.meta.w), int(job.meta.h), int(job.meta.orientation)
 	res.warning, j.warning = j.warning, ""
 	profile := color.lookup(j.icc)
 	res.transform = profile.gpu

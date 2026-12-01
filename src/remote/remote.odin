@@ -40,7 +40,7 @@ HELPERS := [?]Helper {
 EXIT_NO_FOLDER :: 3
 @(private = "file")
 EXIT_NO_HELPER :: 4 // no build for the host's system
-@(private = "file")
+@(private)
 EXIT_UPLOAD :: 5 // the helper isn't on the host yet; prints its arch
 
 // The script runs as `sh -c <script> sh <mode> <arg>` under the user's login shell, which
@@ -70,7 +70,7 @@ Conn :: struct {
 	mutex:      sync.Mutex,
 	cancelled:  bool, // pixe is quitting: start nothing more
 	scan:       Proc, // the walk, then the upload if needed
-	thumbs:     Thumbs, // see thumbs.odin
+	session:    Session, // thumbnails and previews; see session.odin
 }
 
 // An ssh running the script.
@@ -129,7 +129,7 @@ make_conn :: proc(host, path, cache_dir: string) -> ^Conn {
 }
 
 destroy_conn :: proc(c: ^Conn) {
-	thumbs_destroy(c)
+	session_destroy(c)
 	delete(c.host)
 	delete(c.path)
 	delete(c.control)
@@ -151,7 +151,7 @@ open :: proc(r: ^library.Remote) -> (out: io.Reader, err: string) {
 		// helper it needs on stdout).
 		code, msg := finish(c, &c.scan)
 		if code == EXIT_UPLOAD && attempt == 0 {
-			if err = upload(c, strings.trim_space(string(magic[:n]))); err != "" do return
+			if err = upload(c, &c.scan, strings.trim_space(string(magic[:n]))); err != "" do return
 			continue
 		}
 		return {}, msg
@@ -159,15 +159,15 @@ open :: proc(r: ^library.Remote) -> (out: io.Reader, err: string) {
 	return {}, "pixe-remote didn't start after it was uploaded"
 }
 
-// The binary for `arch` goes to the host through stdin.
-@(private = "file")
-upload :: proc(c: ^Conn, arch: string) -> string {
+// The binary for `arch` goes to the host through stdin, with ssh run as `pr`.
+@(private)
+upload :: proc(c: ^Conn, pr: ^Proc, arch: string) -> string {
 	bin: string
 	for h in HELPERS do if h.arch == arch do bin = h.bin
 	if bin == "" do return fmt.tprintf("this pixe build has no pixe-remote for %s", arch)
 	r, w, perr := os.pipe()
 	if perr != nil do return "can't make a pipe"
-	err := start(c, &c.scan, r, "upload", "-")
+	err := start(c, pr, r, "upload", "-")
 	os.close(r)
 	if err != "" {
 		os.close(w)
@@ -175,7 +175,7 @@ upload :: proc(c: ^Conn, arch: string) -> string {
 	}
 	_, werr := os.write(w, transmute([]u8)bin)
 	os.close(w)
-	code, msg := finish(c, &c.scan)
+	code, msg := finish(c, pr)
 	if code != 0 || werr != nil do return msg if msg != "" else "couldn't copy pixe-remote to the host"
 	return ""
 }
@@ -279,6 +279,6 @@ cancel :: proc(r: ^library.Remote) {
 	c := (^Conn)(r)
 	sync.guard(&c.mutex)
 	c.cancelled = true
-	for pr in ([]^Proc{&c.scan, &c.thumbs.serve}) do if pr.running do _ = os.process_kill(pr.p)
-	sync.cond_broadcast(&c.thumbs.cond)
+	for pr in ([]^Proc{&c.scan, &c.session.serve}) do if pr.running do _ = os.process_kill(pr.p)
+	sync.cond_broadcast(&c.session.cond)
 }

@@ -10,8 +10,9 @@
 //
 //   pixe-remote serve -
 //
-// writes REMOTE_MAGIC, then reads thumbnail requests from stdin and answers
-// each as soon as one of its workers has made it, until stdin ends.
+// writes REMOTE_MAGIC, then reads thumbnail and preview requests from stdin
+// and answers each as soon as one of its workers has made it, until stdin
+// ends. Previews go first: one is the image on pixe's screen.
 package helper
 
 import "core:bufio"
@@ -76,15 +77,17 @@ Request :: struct {
 	id:          int,
 	path:        string, // owned
 	px, quality: int,
+	preview:     bool,
 }
 
 // Requests not started yet, oldest first: pixe sends the ones nearest the
 // view first and only a window of them at a time.
 queue: struct {
-	mutex:  sync.Mutex,
-	cond:   sync.Cond,
-	items:  [dynamic]Request,
-	closed: bool, // stdin ended: pixe is gone or done
+	mutex:    sync.Mutex,
+	cond:     sync.Cond,
+	previews: [dynamic]Request,
+	thumbs:   [dynamic]Request,
+	closed:   bool, // stdin ended: pixe is gone or done
 }
 
 serve :: proc() -> ! {
@@ -98,10 +101,10 @@ serve :: proc() -> ! {
 	br: bufio.Reader
 	bufio.reader_init(&br, os.to_reader(os.stdin), 64 * 1024)
 	for {
-		id, path, px, quality, ok := library.read_thumb_request(&br)
+		id, path, px, quality, preview, ok := library.read_thumb_request(&br)
 		if !ok do break
 		sync.guard(&queue.mutex)
-		append(&queue.items, Request{id, strings.clone(path), px, quality})
+		append(&queue.previews if preview else &queue.thumbs, Request{id, strings.clone(path), px, quality, preview})
 		sync.cond_signal(&queue.cond)
 		free_all(context.temp_allocator)
 	}
@@ -117,17 +120,25 @@ serve :: proc() -> ! {
 make_thumbs :: proc() {
 	for {
 		sync.mutex_lock(&queue.mutex)
-		for len(queue.items) == 0 && !queue.closed do sync.cond_wait(&queue.cond, &queue.mutex)
+		for len(queue.previews) == 0 && len(queue.thumbs) == 0 && !queue.closed do sync.cond_wait(&queue.cond, &queue.mutex)
 		if queue.closed {
 			sync.mutex_unlock(&queue.mutex)
 			return
 		}
-		req := queue.items[0]
-		ordered_remove(&queue.items, 0)
+		items := &queue.previews if len(queue.previews) > 0 else &queue.thumbs
+		req := items[0]
+		ordered_remove(items, 0)
 		sync.mutex_unlock(&queue.mutex)
 
-		t, err, detail := cache.thumb_from_file(req.path, req.px, req.quality)
-		if err == .None && t.jpeg == nil do err, detail = .Decode, strings.clone("couldn't compress the thumbnail")
+		t: cache.Made_Thumb
+		err: decode.Error
+		detail: string
+		if req.preview {
+			t, err, detail = cache.preview_from_file(req.path, req.px, req.quality)
+		} else {
+			t, err, detail = cache.thumb_from_file(req.path, req.px, req.quality)
+		}
+		if err == .None && t.jpeg == nil do err, detail = .Decode, strings.clone("couldn't compress the image")
 		library.write_thumb_result(&out, {
 			id = req.id,
 			err = int(err),
@@ -144,6 +155,3 @@ make_thumbs :: proc() {
 		if out.err != nil do os.exit(1) // pixe went away
 	}
 }
-
-// decode is imported for its Error values.
-_ :: decode

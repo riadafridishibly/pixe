@@ -239,9 +239,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
 	defer headers_stop(&v.headers) // before the scan's list is freed
-	for r in opts.remotes do remote.thumbs_init((^remote.Conn)(r), v.cache, remote_thumb_done, rawptr(&v))
+	for r in opts.remotes do remote.session_init((^remote.Conn)(r), v.cache, remote_done, rawptr(&v))
 	// Before the loader and the cache: the sessions hand results to both.
-	defer for r in opts.remotes do remote.stop_thumbs((^remote.Conn)(r))
+	defer for r in opts.remotes do remote.stop_session((^remote.Conn)(r))
 
 	update_size(&v)
 	if v.mode == .Image do refresh_neighbors(&v)
@@ -320,15 +320,23 @@ is_animating :: proc(v: ^Viewer) -> bool {
 		v.grid.animating || v.grid.coasting || chrome_animating(v)
 }
 
-// A remote thumbnail is over (remote.Thumb_Done): once it's in the disk
-// cache, the loader reads it from there like any cached one.
-remote_thumb_done :: proc(data: rawptr, id, pos, px: int, err: decode.Error, detail: string, skipped: bool) {
+// A remote thumbnail or preview is over (remote.Done). A thumbnail in the
+// disk cache is read from there like any cached one; a preview is decoded
+// from its bytes like a local image.
+remote_done :: proc(data: rawptr, r: ^remote.Result) {
 	v := (^Viewer)(data)
-	if err == .None && !skipped {
-		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true, disk = true)
+	if r.err == .None && !r.skipped {
+		if r.preview {
+			loader_request_data(&v.loader, r.jpeg, r.meta, r.id, r.pos, r.px, r.raw)
+		} else {
+			loader_request(&v.loader, path_of(v, r.id), r.id, r.pos, r.px, thumb = true, disk = true)
+		}
 		return
 	}
-	loader_post(&v.loader, {id = id, err = err, detail = strings.clone(detail), thumb = true, disk = true, max_px = px, skipped = skipped})
+	loader_post(&v.loader, {
+		id = r.id, err = r.err, detail = strings.clone(r.detail), max_px = r.px, raw = r.raw, skipped = r.skipped,
+		thumb = !r.preview, disk = !r.preview,
+	})
 }
 
 // Switches to the sorted list once the walk is over.
@@ -609,6 +617,7 @@ go :: proc(v: ^Viewer, dir: int) {
 refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
+	for r in v.opts.remotes do remote.set_preview_center((^remote.Conn)(r), v.cur, v.n, KEEP_RADIUS)
 	headers_set_center(&v.headers, v.cur)
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
@@ -617,11 +626,16 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		want := wants_raw(v, id)
 		if s, ok := v.slots[id]; ok && s.raw == want do continue
 		if r, ok := v.requested[id]; ok && r == want do continue
-		if !v.scanning && library.is_remote(v.list, id) do continue // no remote images yet (#57)
 		v.requested[id] = want
 		// Before the scan ends, positions aren't final: the image's place in
 		// the sorted list may be far from 0, and the job mustn't be dropped.
 		path, raw := source_of(v, id)
+		if r := library.remote_of(v.list, id); !v.scanning && r != nil {
+			// Made on the host at screen size (#57).
+			remote.request_preview((^remote.Conn)(r), id, pos, v.display_px, raw, path)
+			delete(path)
+			continue
+		}
 		loader_request(&v.loader, path, id, -1 if v.scanning else pos, v.display_px, raw = raw)
 	}
 	far := make([dynamic]int, context.temp_allocator)
