@@ -73,7 +73,7 @@ pixe --folder-view ~/Pictures   # browse one folder at a time, subfolders as til
 pixe me@server:Pictures         # a folder on another machine, over ssh
 ```
 
-The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped, and symlinks to folders are not followed.
+The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped unless `--hidden` is given, and symlinks to folders are not followed.
 
 ### Remote folders
 
@@ -90,6 +90,7 @@ The helper is built with zig, and the C libraries it links (libjpeg-turbo, libpn
 | Flag | Description |
 |---|---|
 | `--no-recursive` | Read only the top level of each folder |
+| `--hidden` | Also scan files and folders whose names start with `.` (`._` files from macOS are always skipped) |
 | `-j N` | Threads that scan folders (default: one per core, up to 16) |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |

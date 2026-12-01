@@ -18,7 +18,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 
 	for fi in os.read_directory_iterator(&it) {
 		if sync.atomic_load(&s.cancel) do break
-		if len(fi.name) == 0 || fi.name[0] == '.' do continue
+		if skip_entry(s, fi.name) do continue
 		#partial switch fi.type {
 		case .Directory:
 			if job.recursive do append(subdirs, join(job.path, fi.name))

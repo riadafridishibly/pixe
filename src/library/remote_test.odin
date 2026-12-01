@@ -49,7 +49,7 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 	read :: proc(data: []u8) -> (paths: []string, p: Progress) {
 		bytes.reader_init(&test_in, data)
 		r := Remote{host = "host"}
-		r.open = proc(r: ^Remote) -> (io.Reader, string) {return bytes.reader_to_stream(&test_in), ""}
+		r.open = proc(r: ^Remote, flags: []string) -> (io.Reader, string) {return bytes.reader_to_stream(&test_in), ""}
 		r.close = proc(r: ^Remote, stop: bool) -> string {return ""}
 		r.cancel = proc(r: ^Remote) {}
 		s: Scanner
@@ -105,4 +105,19 @@ thumb_requests_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, ok && id == 8 && path == "/a/y.dng" && px == 3024 && quality == 90 && preview)
 	_, _, _, _, _, ok = read_thumb_request(&br)
 	testing.expect(t, !ok)
+}
+
+// The helper's scanner reads back the options pixe's scanner was given.
+@(test)
+scan_flags_round_trip :: proc(t: ^testing.T) {
+	for hidden in ([]bool{false, true}) {
+		for recursive in ([]bool{false, true}) {
+			s := Scanner{hidden = hidden, recursive = recursive}
+			got_hidden, got_recursive := false, true
+			for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got_hidden, &got_recursive))
+			testing.expect(t, got_hidden == hidden && got_recursive == recursive)
+		}
+	}
+	h, r := false, true
+	testing.expect(t, !parse_scan_flag("--bogus", &h, &r))
 }

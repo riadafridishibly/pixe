@@ -12,9 +12,10 @@ import "core:sync"
 // supplies the connection.
 Remote :: struct {
 	host:   string, // list folders under the root are "host:/abs/path"
-	// On the reader thread: starts the helper and returns its output, which
-	// begins after REMOTE_MAGIC; or an error to show.
-	open:   proc(r: ^Remote) -> (out: io.Reader, err: string),
+	// On the reader thread: starts the helper with `flags` after the folder
+	// (from scan_flags) and returns its output, which begins after
+	// REMOTE_MAGIC; or an error to show.
+	open:   proc(r: ^Remote, flags: []string) -> (out: io.Reader, err: string),
 	// After a successful open: waits for the helper to exit, ending it first
 	// with `stop` (the stream wasn't read to the end); the error to show, or
 	// "". Thumbnails and previews from the host carry on.
@@ -164,11 +165,34 @@ put_str :: proc(rw: ^Record_Writer, s: string) {
 	if _, err := bufio.writer_write_string(&rw.w, s); err != nil && rw.err == nil do rw.err = err
 }
 
+// The scan's options as `pixe-remote scan` flags, which parse_scan_flag reads
+// back on the host. ssh hands them to the host's shell, so they stay plain
+// words.
+scan_flags :: proc(s: ^Scanner, allocator := context.temp_allocator) -> []string {
+	flags := make([dynamic]string, allocator)
+	if s.hidden do append(&flags, "--hidden")
+	if !s.recursive do append(&flags, "--no-recursive")
+	return flags[:]
+}
+
+// Sets what one of scan_flags' flags says; false for one it doesn't know.
+parse_scan_flag :: proc(flag: string, hidden, recursive: ^bool) -> bool {
+	switch flag {
+	case "--hidden":
+		hidden^ = true
+	case "--no-recursive":
+		recursive^ = false
+	case:
+		return false
+	}
+	return true
+}
+
 // Client side, on the root's own thread: reads the helper's records into the
 // list until the stream ends.
 @(private)
 read_remote :: proc(s: ^Scanner, r: ^Remote) {
-	out, err := r.open(r)
+	out, err := r.open(r, scan_flags(s))
 	opened, ended, eof := err == "", false, false
 	if opened {
 		br: bufio.Reader
