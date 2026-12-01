@@ -8,10 +8,10 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-// Walks the inputs on a few threads while the window is already up. Workers
-// pull folders from a shared stack, read each one along with the size and
-// modification time of its files (one bulk call per batch on macOS, a stat
-// per image elsewhere), and add matching names to the list.
+// Walks the inputs on one thread per core while the window is already up.
+// Workers pull folders from a shared stack, read each one with readdir (a
+// stat per image for its size and modification time), and add matching
+// names to the list.
 // When the walk is over, the coordinator thread sorts the list.
 
 RECENT :: 8 // folders with images, newest last, shown on the progress screen
@@ -104,12 +104,12 @@ Progress :: struct {
 
 // Starts walking `args`: folders (recursively unless told otherwise) and
 // image files. A single image argument scans just its folder, and that image
-// is available as `start_id` right away.
-scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
+// is available as `start_id` right away. `threads` 0 means one per core.
+scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 0) {
 	list_init(&s.list)
 	s.start_id = -1
 	s.started = time.tick_now()
-	s.threads = max(1, threads)
+	s.threads = threads if threads > 0 else max(1, os.get_processor_core_count())
 
 	if len(args) == 1 && !os.is_directory(args[0]) && is_supported(args[0]) {
 		dir, name := filepath.split(args[0])

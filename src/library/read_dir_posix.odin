@@ -1,4 +1,4 @@
-#+build linux, freebsd, openbsd, netbsd
+#+build linux, freebsd, openbsd, netbsd, darwin
 package library
 
 import "core:strings"
