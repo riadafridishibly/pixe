@@ -337,3 +337,15 @@ gif_damaged_data :: proc(t: ^testing.T) {
 	delete(detail)
 	testing.expect_value(t, err, Error.Header)
 }
+
+@(test)
+gif_animated_without_decoding :: proc(t: ^testing.T) {
+	one := make_gif(2, 1, PALETTE, {{w = 2, h = 1, indices = {1, 2}, transparent = -1}})
+	g, _ := gif_open(one)
+	testing.expect(t, !gif_animated(g))
+	gif_destroy(g)
+	g, _ = gif_open(disposal_gif(0))
+	testing.expect(t, gif_animated(g))
+	testing.expect_value(t, g.frame, 0) // nothing decoded
+	gif_destroy(g)
+}

@@ -78,6 +78,30 @@ gif_destroy :: proc(g: ^Gif) {
 	free(g)
 }
 
+// Whether a second frame follows the first, found by walking the blocks
+// without decoding them.
+gif_animated :: proc(g: ^Gif) -> bool {
+	d := g.data
+	pos, frames := g.start, 0
+	for pos < len(d) {
+		switch d[pos] {
+		case 0x21:
+			pos, _ = skip_from(d, pos + 2)
+		case 0x2C:
+			frames += 1
+			if frames == 2 do return true
+			if pos + 10 > len(d) do return false
+			packed := d[pos + 9]
+			pos += 10
+			if packed & 0x80 != 0 do pos += 3 * (2 << (packed & 7))
+			pos, _ = skip_from(d, pos + 1) // after the LZW code size
+		case:
+			return false
+		}
+	}
+	return false
+}
+
 // Goes back to the first frame, for the next loop.
 gif_rewind :: proc(g: ^Gif) {
 	g.pos, g.frame, g.disposal = g.start, 0, .None
@@ -302,14 +326,22 @@ lzw_decode :: proc(g: ^Gif, min_size: int, out: []u8) -> (n: int) {
 // Moves g.pos past a run of sub-blocks and their terminator. False if the
 // data ends first.
 @(private = "file")
-skip_blocks :: proc(g: ^Gif) -> bool {
-	for g.pos < len(g.data) {
-		n := int(g.data[g.pos])
-		g.pos += 1 + n
-		if n == 0 do return true
+skip_blocks :: proc(g: ^Gif) -> (ok: bool) {
+	g.pos, ok = skip_from(g.data, g.pos)
+	return
+}
+
+// The offset after the run of sub-blocks at `pos` and its terminator, or
+// len(d) and false if the data ends first.
+@(private = "file")
+skip_from :: proc(d: []u8, pos: int) -> (int, bool) {
+	pos := pos
+	for pos < len(d) {
+		n := int(d[pos])
+		pos += 1 + n
+		if n == 0 do return pos, true
 	}
-	g.pos = len(g.data)
-	return false
+	return len(d), false
 }
 
 @(private = "file")

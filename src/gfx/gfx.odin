@@ -252,16 +252,17 @@ texture_from_staging :: proc(r: ^Renderer, s: ^Staging) -> (tex: Texture, ok: bo
 	return {handle, w, h}, true
 }
 
-// An empty single-level RGBA8 texture, filled with texture_upload.
-texture_create :: proc(r: ^Renderer, w, h: int) -> (tex: Texture, ok: bool) {
+// An empty RGBA8 texture, filled with texture_upload; with `mips`, with a
+// full mip chain, filled with texture_update.
+texture_create :: proc(r: ^Renderer, w, h: int, mips := false) -> (tex: Texture, ok: bool) {
 	handle := SDL.CreateGPUTexture(r.device, {
 		type                 = .D2,
 		format               = .R8G8B8A8_UNORM,
-		usage                = {.SAMPLER},
+		usage                = {.SAMPLER, .COLOR_TARGET} if mips else {.SAMPLER},
 		width                = u32(w),
 		height               = u32(h),
 		layer_count_or_depth = 1,
-		num_levels           = 1,
+		num_levels           = u32(bits.log2(uint(max(w, h)))) + 1 if mips else 1,
 	})
 	if handle == nil {
 		log.errorf("CreateGPUTexture %dx%d: %s", w, h, SDL.GetError())
@@ -285,6 +286,21 @@ texture_upload :: proc(r: ^Renderer, tex: Texture, x, y, w, h: int, pixels: []u8
 		x = u32(x), y = u32(y), w = u32(w), h = u32(h), d = 1,
 	}, false)
 	SDL.EndGPUCopyPass(cp)
+	return SDL.SubmitGPUCommandBuffer(cmd)
+}
+
+// Copies staged pixels to x, y in a texture made with mips, and builds the
+// mip chain again. Consumes the staging buffer. Main thread only.
+texture_update :: proc(r: ^Renderer, tex: Texture, s: ^Staging, x, y: int) -> bool {
+	defer staging_release(r.device, s)
+	cmd := SDL.AcquireGPUCommandBuffer(r.device)
+	cp := SDL.BeginGPUCopyPass(cmd)
+	SDL.UploadToGPUTexture(cp, {transfer_buffer = s.buf}, {
+		texture = tex.handle,
+		x = u32(x), y = u32(y), w = u32(s.w), h = u32(s.h), d = 1,
+	}, false)
+	SDL.EndGPUCopyPass(cp)
+	if max(tex.w, tex.h) > 1 do SDL.GenerateMipmapsForGPUTexture(cmd, tex.handle)
 	return SDL.SubmitGPUCommandBuffer(cmd)
 }
 
