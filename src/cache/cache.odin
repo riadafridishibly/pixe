@@ -198,7 +198,8 @@ setup :: proc(db: Db, dir: string) -> bool {
 }
 
 // Matches the rows for every folder in `list` against its entries and starts
-// the writer. Call once, after the scan.
+// the writer. Call once, after the scan. The writer reads `list` until
+// close(), so it must outlive the cache.
 load :: proc(c: ^Cache, list: ^library.List) {
 	t0 := time.tick_now()
 	c.list = list
