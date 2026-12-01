@@ -21,7 +21,7 @@ JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a R
 Pixe needs a Mac with Metal (any Mac from the last decade) and [Homebrew](https://brew.sh).
 
 ```bash
-brew install odin sdl3 jpeg-turbo little-cms2
+brew install odin sdl3 jpeg-turbo little-cms2 zig
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, if you don't have it
 git clone https://github.com/riadafridishibly/pixe.git
 cd pixe
@@ -62,7 +62,7 @@ Not usable yet. On Linux only `--bench-thumbs` works: point `PIXE_PREFIX` at a p
 ## Usage
 
 ```
-pixe [options] <dir | image.jpg | images...>
+pixe [options] <dir | image.jpg | images... | [user@]host:dir>
 ```
 
 ```bash
@@ -70,9 +70,16 @@ pixe ~/Pictures/trip            # browse a folder in the grid
 pixe photo.jpg                  # open one image; its folder loads behind it
 pixe --folders ~/Pictures       # group the grid by folder, with a header per folder
 pixe --folder-view ~/Pictures   # browse one folder at a time, subfolders as tiles
+pixe me@server:Pictures         # a folder on another machine, over ssh
 ```
 
 The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped, and symlinks to folders are not followed.
+
+### Remote folders
+
+`host:dir` lists a folder on a Linux machine (x86-64 or ARM64) over `ssh`, so your `~/.ssh/config`, keys and agent apply. A relative `dir` starts in your home folder there. Pixe copies a small helper, `pixe-remote`, to `~/.cache/pixe` on the host and walks the folder there, which takes about as long as a local scan. One connection per host is kept open for ten minutes after pixe quits.
+
+This is early ([#57](https://github.com/riadafridishibly/pixe/issues/57)): remote folders are listed, but thumbnails and images don't load yet. The helper is built with zig; a pixe built without it can't open remote folders.
 
 ### Options
 

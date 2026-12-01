@@ -607,6 +607,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 		id := cell_id(v, c)
 		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
 		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
+		if library.is_remote(v.list, id) do return // no remote thumbnails yet (#57)
 		g.requested[id] = px
 		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk)
 	}

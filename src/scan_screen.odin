@@ -30,6 +30,7 @@ layout_scan_screen :: proc(t: ^ui.Text, p: library.Progress, w, h, scale: f32) {
 		line(t, x, &y, "No JPEG images found", pt(28, scale), ui.FG, 14, scale)
 		line(t, x, &y, fmt.tprintf("Looked through %s folders and %s files in %s.",
 			thousands(p.dirs), thousands(p.files), seconds(p.seconds)), pt(16, scale), ui.DIM, 6, scale)
+		for e in p.remote_errors do line(t, x, &y, ui.fit_left(t, e, pt(15, scale), inner), pt(15, scale), ui.WARN, 6, scale)
 		line(t, x, &y, "Press Q to quit.", pt(16, scale), ui.DIM, 0, scale)
 		return
 	}
@@ -56,6 +57,7 @@ layout_scan_screen :: proc(t: ^ui.Text, p: library.Progress, w, h, scale: f32) {
 	if p.errors > 0 {
 		line(t, x, &y, fmt.tprintf("%s %s could not be read", thousands(p.errors), "folder" if p.errors == 1 else "folders"), pt(15, scale), ui.WARN, 6, scale)
 	}
+	for e in p.remote_errors do line(t, x, &y, ui.fit_left(t, e, pt(15, scale), inner), pt(15, scale), ui.WARN, 6, scale)
 	size := pt(15, scale)
 	line(t, x, &y, ui.fit_left(t, p.current, size, inner), size, ui.DIM, 28, scale)
 

@@ -163,7 +163,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	view_reset(&v)
 	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
-	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads)
+	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads, opts.remotes[:])
 	defer library.scan_destroy(&v.scan)
 	v.scanning = true
 	// A single image opens in image mode; folders and lists in the grid.
@@ -331,6 +331,7 @@ poll_scan :: proc(v: ^Viewer) {
 		return
 	}
 	library.scan_wait(&v.scan)
+	for e in library.scan_progress(&v.scan).remote_errors do log.error(e)
 	v.scanning = false
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
@@ -601,6 +602,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		want := wants_raw(v, id)
 		if s, ok := v.slots[id]; ok && s.raw == want do continue
 		if r, ok := v.requested[id]; ok && r == want do continue
+		if !v.scanning && library.is_remote(v.list, id) do continue // no remote images yet (#57)
 		v.requested[id] = want
 		// Before the scan ends, positions aren't final: the image's place in
 		// the sorted list may be far from 0, and the job mustn't be dropped.

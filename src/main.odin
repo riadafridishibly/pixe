@@ -6,11 +6,15 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "cache"
+import "library"
+import "remote"
 
-USAGE :: `usage: pixe [options] <dir | image.jpg | images...>
+USAGE :: `usage: pixe [options] <dir | image.jpg | images... | [user@]host:dir>
        pixe --bench-thumbs [--size=512] [--threads=N] <dir...>
 
 Folders are scanned recursively; hidden files and folders are skipped.
+host:dir lists a folder on another machine over ssh (Linux hosts; no
+thumbnails yet).
 
 options:
   --no-recursive    only read the top level of each folder
@@ -43,7 +47,8 @@ Options :: struct {
 	folders:      bool,
 	folder_view:  bool,
 	full_path:    bool,
-	inputs:       [dynamic]string,
+	inputs:       [dynamic]string, // local
+	remotes:      [dynamic]^library.Remote, // host:path inputs
 	cache:        bool,
 	cache_dir:    string,
 	cache_px:     int,
@@ -140,14 +145,26 @@ main :: proc() {
 		os.exit(2)
 	}
 
+	local := make([dynamic]string)
 	for arg in opts.inputs {
-		if !os.exists(arg) {
+		if host, path, is_remote := remote.parse(arg); is_remote && !opts.bench {
+			if !remote.available() {
+				fmt.eprintfln("%s: this build can't open remote folders; install zig and build again", arg)
+				os.exit(1)
+			}
+			append(&opts.remotes, remote.make_conn(host, path, opts.cache_dir))
+		} else if !os.exists(arg) {
 			fmt.eprintfln("%s: no such file or folder", arg)
 			os.exit(1)
+		} else {
+			append(&local, arg)
 		}
 	}
+	delete(opts.inputs)
+	opts.inputs = local
 
 	ok := run_bench(opts) if opts.bench else run_viewer(opts)
+	for r in opts.remotes do remote.destroy_conn((^remote.Conn)(r))
 	if !ok do os.exit(1)
 }
 

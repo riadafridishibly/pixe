@@ -1,0 +1,83 @@
+package library
+
+import "base:runtime"
+import "core:bufio"
+import "core:bytes"
+import "core:fmt"
+import "core:io"
+import "core:os"
+import "core:slice"
+import "core:testing"
+
+@(private = "file")
+test_out: Record_Writer
+
+@(private = "file")
+test_buf: bytes.Buffer
+
+@(private = "file")
+test_in: bytes.Reader
+
+// What pixe-remote sends reads back as the list a local scan makes, with the
+// folders under host: (#57). A stream cut short is an error.
+@(test)
+remote_records_round_trip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator() // see names_found
+	base, _ := os.temp_directory(context.temp_allocator)
+	root := fmt.tprintf("%s/pixe-remote-test", base)
+	_ = os.remove_all(root)
+	defer os.remove_all(root)
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/a/b", root)) == nil)
+	for f in ([]string{"x.jpg", "a/y.JPG", "a/y.dng", "a/b/z.jpeg", "a/notes.txt"}) {
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, f), []u8{1, 2, 3}) == nil)
+	}
+
+	// The helper's side.
+	buf := &test_buf
+	defer bytes.buffer_destroy(buf)
+	bufio.writer_init(&test_out.w, bytes.buffer_to_stream(buf))
+	defer bufio.writer_destroy(&test_out.w)
+	h: Scanner
+	h.on_folder = proc(dir: string, names: []Found) {write_folder(&test_out, dir, names)}
+	scan_start(&h, {root}, true)
+	scan_wait(&h)
+	hp := scan_progress(&h)
+	write_progress(&test_out, hp, true)
+	testing.expect_value(t, len(h.list.entries), 0) // all of it went out
+	scan_destroy(&h)
+
+	read :: proc(data: []u8) -> (paths: []string, p: Progress) {
+		bytes.reader_init(&test_in, data)
+		r := Remote{host = "host"}
+		r.open = proc(r: ^Remote) -> (io.Reader, string) {return bytes.reader_to_stream(&test_in), ""}
+		r.close = proc(r: ^Remote) -> string {return ""}
+		r.cancel = proc(r: ^Remote) {}
+		s: Scanner
+		scan_start(&s, nil, true, remotes = []^Remote{&r})
+		scan_wait(&s)
+		p = scan_progress(&s, context.temp_allocator)
+		out := make([dynamic]string, context.temp_allocator)
+		for e, id in s.list.entries {
+			if !is_remote(&s.list, id) do continue
+			append(&out, fmt.tprintf("%s/%s|%s|%d", s.list.dirs[e.dir], e.name, e.twin, e.size))
+		}
+		delete(r.err)
+		scan_destroy(&s)
+		slice.sort(out[:])
+		return out[:], p
+	}
+
+	paths, p := read(bytes.buffer_to_bytes(buf))
+	want := []string {
+		fmt.tprintf("host:%s/a/b/z.jpeg||3", root),
+		fmt.tprintf("host:%s/a/y.JPG|y.dng|3", root),
+		fmt.tprintf("host:%s/x.jpg||3", root),
+	}
+	testing.expectf(t, slice.equal(paths, want), "got %v", paths)
+	testing.expect_value(t, p.dirs, hp.dirs)
+	testing.expect_value(t, p.files, hp.files)
+	testing.expect_value(t, len(p.remote_errors), 0)
+
+	_, p = read(bytes.buffer_to_bytes(buf)[:bytes.buffer_length(buf) / 2])
+	testing.expect_value(t, len(p.remote_errors), 1)
+}

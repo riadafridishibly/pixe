@@ -8,8 +8,9 @@
 #   ./build.sh install [DIR]  release build, then copy it to DIR (default ~/.local/bin)
 #   ./build.sh uninstall [DIR]
 #
-# Needs odin, SDL3, libjpeg-turbo and lcms2, and Rust for flashraw. On macOS:
-#   brew install odin sdl3 jpeg-turbo little-cms2
+# Needs odin, SDL3, libjpeg-turbo and lcms2, Rust for flashraw, and zig for
+# remote folders (optional). On macOS:
+#   brew install odin sdl3 jpeg-turbo little-cms2 zig
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Set PIXE_PREFIX to use libraries from another prefix (e.g. a local build on Linux).
 set -euo pipefail
@@ -65,6 +66,24 @@ if [[ ! -f $clay || third_party/clay/clay.h -nt $clay || third_party/clay/clay.c
 	cc -O2 -c third_party/clay/clay.c -o build/clay/clay.o
 	rm -f "$clay"
 	ar rcs "$clay" build/clay/clay.o
+fi
+
+# pixe-remote, the helper that `pixe host:path` runs on the host (#57): the
+# scanner built for Linux and linked statically against musl by zig, so it
+# runs whatever libc the host has. pixe embeds both builds. Without zig,
+# pixe is built without them and can't open remote folders.
+rm -rf build/pixe-remote
+if [[ $mode == test ]]; then
+	:
+elif command -v zig >/dev/null; then
+	for arch in amd64:x86_64 arm64:aarch64; do
+		obj=build/pixe-remote/obj-${arch%%:*}
+		mkdir -p "$obj"
+		odin build src/helper -target:linux_${arch%%:*} -build-mode:obj -o:speed -vet -strict-style -out:"$obj"/helper.o
+		zig cc -target "${arch##*:}"-linux-musl -static -s "$obj"/*.o -o build/pixe-remote/linux-${arch%%:*}
+	done
+else
+	echo "note: zig not found, so this build can't open remote folders (brew install zig)" >&2
 fi
 
 if [[ $mode == test ]]; then
