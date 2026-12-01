@@ -502,11 +502,13 @@ grid_open :: proc(v: ^Viewer, c: int) {
 // A click selects; a double click opens. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
 	g := &v.grid
-	// A path click moves the grid under the pointer; the rest of a double
-	// click mustn't open whatever is there now.
-	if clicks >= 2 && g.paths.took_click do return
+	after_path := g.paths.took_click
 	g.paths.took_click = path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y)
 	if g.paths.took_click do return
+	// A path click moves the grid under the pointer; the rest of a double
+	// click mustn't open whatever is there now. Path clicks themselves always
+	// count, so the up button and segments can be clicked in quick succession.
+	if clicks >= 2 && after_path do return
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
