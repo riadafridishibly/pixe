@@ -39,8 +39,7 @@ Path_UI :: struct {
 	layer:   ui.Layer,
 	pointer: [2]f32, // points
 	hits:    [dynamic]Path_Hit, // from the last layout
-	hover:      u32, // the element under the pointer, 0 for none
-	took_click: bool, // the last press went to a path, the bar or the pinned header
+	hover:   u32, // the element under the pointer, 0 for none
 }
 
 paths_init :: proc(v: ^Viewer) -> bool {

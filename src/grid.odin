@@ -33,6 +33,12 @@ ROW_ZOOM_STEP :: 1.15
 GRID_GAP :: 4
 GRID_PADDING :: 8
 SELECTION_RING :: 3
+// The tile under the pointer gets a light wash, and a light ring with a dark
+// line inside it, which shows on bright photos where the wash doesn't.
+HOVER_WASH :: ui.Color{1, 1, 1, 0.1}
+HOVER_RING :: 2
+HOVER_LIGHT :: ui.Color{1, 1, 1, 0.9}
+HOVER_SHADE :: ui.Color{0, 0, 0, 0.45}
 WHEEL_LINE :: 40 // points per line of a notched wheel
 COAST_FRICTION :: 0.97 // velocity kept per 1/60 s after the fingers lift
 COAST_MIN_SPEED :: 20 // points per second; slower releases don't coast
@@ -95,6 +101,9 @@ Grid :: struct {
 	home_name:   string, // its own name, shown after its icon
 	browse:      Browse, // the folder view
 	paths:       Path_UI, // folder paths over the grid: the folder view's bar and the section headers
+	pointer_in:  bool, // the pointer is in the window; where it is is paths.pointer
+	hover:       int, // the cell under the pointer, -1 for none
+	pin_hover:   bool, // the pointer is on the pinned header, off its path
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -102,6 +111,7 @@ grid_init :: proc(v: ^Viewer) {
 	v.grid.folders = v.opts.folders
 	v.grid.dirty = true
 	v.grid.lo, v.grid.hi = 0, -1
+	v.grid.hover = -1
 	roots_init(v)
 }
 
@@ -499,18 +509,45 @@ grid_open :: proc(v: ^Viewer, c: int) {
 	else do browse_open(v, c)
 }
 
-// A click selects; a double click opens. x, y in points from the window's top left.
+// A click opens the folder or photo under it. Fast clicks come in pairs:
+// the second of each is the rest of a double click, which the first already
+// handled. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
+	if clicks % 2 == 0 do return
+	if path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y) do return
 	g := &v.grid
-	// A path click moves the grid under the pointer; the rest of a double
-	// click mustn't open whatever is there now.
-	if clicks >= 2 && g.paths.took_click do return
-	g.paths.took_click = path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y)
-	if g.paths.took_click do return
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
-	if clicks == 2 do grid_open(v, c)
+	grid_open(v, c)
+}
+
+grid_motion :: proc(v: ^Viewer, x, y: f32) {
+	v.grid.pointer_in = true
+	path_motion(v, x, y)
+	grid_hover(v)
+}
+
+grid_leave :: proc(v: ^Viewer) {
+	v.grid.pointer_in = false
+	path_leave(v)
+	grid_hover(v)
+}
+
+// Follows the pointer to the tile or pinned header a click would go to.
+// Path segments keep their own hover. Also run each frame, as the grid
+// scrolls under a still pointer.
+@(private = "file")
+grid_hover :: proc(v: ^Viewer) {
+	g := &v.grid
+	x, y := g.paths.pointer.x, g.paths.pointer.y
+	cell, pinned := -1, false
+	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 && !(browsing(v) && y < BAR_HEIGHT) {
+		pinned = on_pinned(v, y)
+		if !pinned do cell = feed.hit(&g.feed, x, y + g.scroll)
+	}
+	if cell != g.hover || pinned != g.pin_hover do v.dirty = true
+	g.hover, g.pin_hover = cell, pinned
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
@@ -682,6 +719,7 @@ Thumb_Draw :: struct {
 render_grid :: proc(v: ^Viewer) {
 	g := &v.grid
 	f := &g.feed
+	grid_hover(v)
 	scale := v.pix_w / v.pts_w
 	px :: proc(x, scale: f32) -> f32 {return math.round(x * scale)}
 	draws := make([dynamic]Thumb_Draw, context.temp_allocator)
@@ -718,7 +756,14 @@ render_grid :: proc(v: ^Viewer) {
 			} else if library.has_raw(v.list, id) {
 				raw_badge(v, x0, y0, x1, y1, scale)
 			}
-			if c == cur do ring(v, x0, top, x1, y1, px(SELECTION_RING, scale))
+			if c == g.hover do ui.rect(&v.text, x0, top, x1, y1, HOVER_WASH)
+			if c == cur {
+				ring(v, x0, top, x1, y1, px(SELECTION_RING, scale), ui.ACCENT)
+			} else if c == g.hover {
+				w := px(HOVER_RING, scale)
+				ring(v, x0, top, x1, y1, w, HOVER_LIGHT)
+				ring(v, x0 + w, top + w, x1 - w, y1 - w, max(1, px(1, scale)), HOVER_SHADE)
+			}
 		}
 	}
 	layout_paths(v)
@@ -765,8 +810,7 @@ raw_badge :: proc(v: ^Viewer, x0, y0, x1, y1, scale: f32) {
 }
 
 @(private = "file")
-ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32) {
-	c := ui.ACCENT
+ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32, c: ui.Color) {
 	ui.rect(&v.text, x0, y0, x1, y0 + w, c)
 	ui.rect(&v.text, x0, y1 - w, x1, y1, c)
 	ui.rect(&v.text, x0, y0 + w, x0 + w, y1 - w, c)
