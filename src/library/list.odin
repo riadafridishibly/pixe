@@ -6,7 +6,18 @@ import "core:slice"
 import "core:strings"
 
 is_supported :: proc(name: string) -> bool {
-	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png")
+	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png") || is_imageio(name)
+}
+
+// HEIC and JPEG 2000 decode through ImageIO, so only macOS lists them for
+// now (#38). pixe-remote, built for Linux, leaves them out of remote folders.
+IMAGEIO_EXTENSIONS :: [?]string{".heic", ".heif", ".jp2"}
+
+is_imageio :: proc(name: string) -> bool {
+	when ODIN_OS != .Darwin do return false
+	ext := filepath.ext(name)
+	for e in IMAGEIO_EXTENSIONS do if strings.equal_fold(ext, e) do return true
+	return false
 }
 
 is_jpeg :: proc(name: string) -> bool {
