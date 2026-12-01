@@ -36,7 +36,7 @@ Scanner :: struct {
 	on_folder:   proc(dir: string, names: []Found),
 	hidden:      bool, // also walk names starting with "."; set before scan_start
 	no_skip:     bool, // also walk the folders skip_dir leaves out; set before scan_start
-	min_size:    i64, // bytes; the walk leaves out smaller images; set before scan_start
+	min_size:    i64, // bytes; the walk leaves out smaller images (a pair by its JPEG); set before scan_start
 	recursive:   bool, // scan_start's
 
 	mutex:       sync.Mutex,
@@ -442,6 +442,16 @@ work :: proc(s: ^Scanner) {
 		clear(&jobs)
 		files, ok := read_dir(s, job, &names, &subdirs)
 		start_twin := pair_twins(&names, s.skip_name if job.skip_start else "")
+		// After pairing, so a RAW+JPEG pair goes or stays as one, by the
+		// JPEG's size.
+		if s.min_size > 0 {
+			keep := 0
+			for n in names do if n.stat.size >= s.min_size {
+				names[keep] = n
+				keep += 1
+			}
+			resize(&names, keep)
+		}
 		for sd in subdirs {
 			child: ^Arg_Node
 			if job.node != nil && len(job.node.children) > 0 {

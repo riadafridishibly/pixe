@@ -213,7 +213,8 @@ parse_size :: proc(text: string) -> (n: i64, ok: bool) {
 		}
 	}
 	n, ok = strconv.parse_i64_of_base(digits, 10)
-	return n * unit, ok && n >= 0
+	if !ok || n < 0 || n > max(i64) / unit do return 0, false
+	return n * unit, true
 }
 
 // Client side, on the root's own thread: reads the helper's records into the

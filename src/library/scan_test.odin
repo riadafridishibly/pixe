@@ -80,16 +80,21 @@ walk_skips_small_images :: proc(t: ^testing.T) {
 	for f in ([]struct {
 			name: string,
 			size: int,
-		}{{"icon.png", 99}, {"edge.jpg", 100}, {"photo.jpg", 5000}}) {
+		}{{"icon.png", 99}, {"edge.jpg", 100}, {"photo.jpg", 5000}, {"small.jpg", 50}, {"small.dng", 5000}, {"shot.jpg", 5000}, {"shot.dng", 50}}) {
 		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, f.name), make([]u8, f.size, context.temp_allocator)) == nil)
 	}
-	ALL :: []string{"edge.jpg", "icon.png", "photo.jpg"}
+	// RAW+JPEG pairs list as their JPEG, and go or stay by its size, so
+	// small.dng doesn't show on its own.
+	ALL :: []string{"edge.jpg", "icon.png", "photo.jpg", "shot.jpg", "small.jpg"}
+	BIG :: []string{"edge.jpg", "photo.jpg", "shot.jpg"}
 	testing.expect(t, slice.equal(names_found({root}), ALL))
-	testing.expect(t, slice.equal(names_found({root}, min_size = 100), []string{"edge.jpg", "photo.jpg"}))
+	testing.expect(t, slice.equal(names_found({root}, min_size = 100), BIG))
 	icon := fmt.tprintf("%s/icon.png", root)
-	testing.expect(t, slice.equal(names_found({root, icon}, min_size = 100), ALL))
+	testing.expect(t, slice.equal(names_found({root, icon}, min_size = 100), []string{"edge.jpg", "icon.png", "photo.jpg", "shot.jpg"}))
+	small := fmt.tprintf("%s/small.jpg", root)
+	testing.expect(t, slice.equal(names_found({root, small}, min_size = 100), []string{"edge.jpg", "photo.jpg", "shot.jpg", "small.jpg"}))
 	// One image opens with its folder behind it; the folder is filtered.
-	testing.expect(t, slice.equal(names_found({icon}, min_size = 1000), []string{"icon.png", "photo.jpg"}))
+	testing.expect(t, slice.equal(names_found({icon}, min_size = 1000), []string{"icon.png", "photo.jpg", "shot.jpg"}))
 }
 
 // Overlapping arguments list each image once (#53).

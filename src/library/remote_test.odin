@@ -129,7 +129,7 @@ parse_size_units :: proc(t: ^testing.T) {
 		ok:   bool,
 	}
 	for c in ([]Case{{"0", 0, true}, {"500", 500, true}, {"20k", 20 << 10, true}, {"2M", 2 << 20, true},
-		{"", 0, false}, {"k", 0, false}, {"-1", 0, false}, {"1g", 0, false}, {"1.5k", 0, false}}) {
+		{"", 0, false}, {"k", 0, false}, {"-1", 0, false}, {"1g", 0, false}, {"1.5k", 0, false}, {"9000000000000000m", 0, false}}) {
 		n, ok := parse_size(c.text)
 		testing.expectf(t, ok == c.ok && (!ok || n == c.n), "%q: got %d %v", c.text, n, ok)
 	}
