@@ -162,7 +162,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	view_reset(&v)
 	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
-	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive)
+	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads)
 	defer library.scan_destroy(&v.scan)
 	v.scanning = true
 	// A single image opens in image mode; folders and lists in the grid.
