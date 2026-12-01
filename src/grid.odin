@@ -33,7 +33,12 @@ ROW_ZOOM_STEP :: 1.15
 GRID_GAP :: 4
 GRID_PADDING :: 8
 SELECTION_RING :: 3
-TILE_HOVER :: ui.Color{1, 1, 1, 0.1} // over the tile under the pointer
+// The tile under the pointer gets a light wash, and a light ring with a dark
+// line inside it, which shows on bright photos where the wash doesn't.
+HOVER_WASH :: ui.Color{1, 1, 1, 0.1}
+HOVER_RING :: 2
+HOVER_LIGHT :: ui.Color{1, 1, 1, 0.9}
+HOVER_SHADE :: ui.Color{0, 0, 0, 0.45}
 WHEEL_LINE :: 40 // points per line of a notched wheel
 COAST_FRICTION :: 0.97 // velocity kept per 1/60 s after the fingers lift
 COAST_MIN_SPEED :: 20 // points per second; slower releases don't coast
@@ -751,8 +756,14 @@ render_grid :: proc(v: ^Viewer) {
 			} else if library.has_raw(v.list, id) {
 				raw_badge(v, x0, y0, x1, y1, scale)
 			}
-			if c == g.hover do ui.rect(&v.text, x0, top, x1, y1, TILE_HOVER)
-			if c == cur do ring(v, x0, top, x1, y1, px(SELECTION_RING, scale))
+			if c == g.hover do ui.rect(&v.text, x0, top, x1, y1, HOVER_WASH)
+			if c == cur {
+				ring(v, x0, top, x1, y1, px(SELECTION_RING, scale), ui.ACCENT)
+			} else if c == g.hover {
+				w := px(HOVER_RING, scale)
+				ring(v, x0, top, x1, y1, w, HOVER_LIGHT)
+				ring(v, x0 + w, top + w, x1 - w, y1 - w, max(1, px(1, scale)), HOVER_SHADE)
+			}
 		}
 	}
 	layout_paths(v)
@@ -799,8 +810,7 @@ raw_badge :: proc(v: ^Viewer, x0, y0, x1, y1, scale: f32) {
 }
 
 @(private = "file")
-ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32) {
-	c := ui.ACCENT
+ring :: proc(v: ^Viewer, x0, y0, x1, y1, w: f32, c: ui.Color) {
 	ui.rect(&v.text, x0, y0, x1, y0 + w, c)
 	ui.rect(&v.text, x0, y1 - w, x1, y1, c)
 	ui.rect(&v.text, x0, y0 + w, x0 + w, y1 - w, c)
