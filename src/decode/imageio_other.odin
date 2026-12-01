@@ -2,7 +2,8 @@
 package decode
 
 // HEIC and JPEG 2000 are macOS only for now (#38), so nothing lists them
-// elsewhere; these keep pixe-remote and other builds compiling.
+// elsewhere; these keep pixe-remote and other builds compiling. CgBI PNGs
+// are listed as .png files and fail to open here.
 
 imageio_open_data :: proc(data: []u8, format: Format, max_px := 0, limit_px := 0, by_short := false) -> (img: Image, err: Error, detail: string) {
 	delete(data)

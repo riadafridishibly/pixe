@@ -47,13 +47,17 @@ Png_Opts :: struct {
 	palette:     []u8, // RGB triples, with color type 3
 	trns:        []u8,
 	interlaced:  bool, // Adam7; `rows` then holds the passes' scanlines, each with its filter byte
+	cgbi:        bool, // Apple's variant: CgBI chunk first, raw deflate; `rows` are premultiplied BGRA
 }
 
 // Rows of `bytes_per_row` raw samples each, filter 0, in one IDAT.
-@(private = "file")
+@(private)
 make_png :: proc(w, h, depth, color_type: int, rows: []u8, opts := Png_Opts{}) -> []u8 {
 	out := make([dynamic]u8, context.temp_allocator)
 	append(&out, PNG_SIGNATURE)
+	// ImageIO reads alpha only with these flags; with 0x50002006, which
+	// Xcode writes for opaque images, it decodes the image as opaque.
+	if opts.cgbi do chunk(&out, "CgBI", {0x50, 0x00, 0x20, 0x02})
 	ihdr := make([dynamic]u8, context.temp_allocator)
 	put_be32(&ihdr, u32(w))
 	put_be32(&ihdr, u32(h))
@@ -79,7 +83,9 @@ make_png :: proc(w, h, depth, color_type: int, rows: []u8, opts := Png_Opts{}) -
 			append(&raw, ..rows[y * stride:][:stride])
 		}
 	}
-	chunk(&out, "IDAT", stored(raw[:]))
+	z := stored(raw[:])
+	// No zlib header or Adler-32.
+	chunk(&out, "IDAT", z[2:len(z) - 4] if opts.cgbi else z)
 	chunk(&out, "IEND", {})
 	return out[:]
 }

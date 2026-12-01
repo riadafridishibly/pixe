@@ -7,13 +7,13 @@ import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "core:sys/darwin/Foundation"
 
-// HEIC/HEIF and JPEG 2000 through ImageIO, which decodes iPhone HEICs about
-// 5x faster than libheif (#38). Pixels come out in the image's own color
-// space, with its ICC profile handed on, so they go through color.lookup
-// like a JPEG's; an image in a space without a usable profile (gray, CMYK,
-// HDR transfer functions) is drawn in sRGB instead. ImageIO's scaled decode
-// makes images that are larger than needed. Orientation is left to the
-// caller, so thumbnails and full size agree.
+// HEIC/HEIF, JPEG 2000 and Apple's CgBI PNGs through ImageIO, which
+// decodes iPhone HEICs about 5x faster than libheif (#38). Pixels come out
+// in the image's own color space, with its ICC profile handed on, so they go
+// through color.lookup like a JPEG's; an image in a space without a usable
+// profile (gray, CMYK, HDR transfer functions) is drawn in sRGB instead.
+// ImageIO's scaled decode makes images that are larger than needed.
+// Orientation is left to the caller, so thumbnails and full size agree.
 
 foreign import imageio "system:ImageIO.framework"
 
@@ -40,7 +40,7 @@ foreign imageio {
 // Each call below runs in an autorelease pool: ImageIO autoreleases objects
 // internally, and the loader's worker threads have no pool to drain them.
 
-// Opens HEIC or JPEG 2000 bytes, which the Image takes over
+// Opens HEIC, JPEG 2000 or CgBI PNG bytes, which the Image takes over
 // (context.allocator), sized as png_open_data does. A smaller size comes
 // from ImageIO's scaled decode, which runs here; full size decodes in
 // imageio_decode.
