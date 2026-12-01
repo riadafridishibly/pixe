@@ -43,7 +43,7 @@ EXIT_NO_HELPER :: 4 // no build for the host's system
 @(private)
 EXIT_UPLOAD :: 5 // the helper isn't on the host yet; prints its arch
 
-// The script runs as `sh -c <script> sh <mode> <arg>` under the user's login shell, which
+// The script runs as `sh -c <script> sh <mode> <args...>` under the user's login shell, which
 // may be fish or csh: so no single quotes, backslashes or `!` in it. $f is
 // the helper's file name for the host's system, with a hash of the binary in
 // it, so a changed build is uploaded again. `upload` reads the binary from
@@ -140,11 +140,13 @@ destroy_conn :: proc(c: ^Conn) {
 }
 
 @(private = "file")
-open :: proc(r: ^library.Remote) -> (out: io.Reader, err: string) {
+open :: proc(r: ^library.Remote, flags: []string) -> (out: io.Reader, err: string) {
 	c := (^Conn)(r)
-	arg := string(hex.encode(transmute([]u8)c.path, context.temp_allocator))
+	args := make([dynamic]string, context.temp_allocator)
+	append(&args, "scan", string(hex.encode(transmute([]u8)c.path, context.temp_allocator)))
+	append(&args, ..flags)
 	for attempt in 0 ..< 2 {
-		if err = start(c, &c.scan, nil, "scan", arg); err != "" do return
+		if err = start(c, &c.scan, nil, ..args[:]); err != "" do return
 		magic: [len(library.REMOTE_MAGIC)]u8
 		n, _ := io.read_full(os.to_reader(c.scan.out), magic[:])
 		if string(magic[:n]) == library.REMOTE_MAGIC do return os.to_reader(c.scan.out), ""
@@ -182,10 +184,10 @@ upload :: proc(c: ^Conn, pr: ^Proc, arch: string) -> string {
 	return ""
 }
 
-// Starts ssh running the script with `mode` and `arg`, as `pr`. `stdin` is
-// nil for none.
+// Starts ssh running the script with `args` (the mode, then the helper's
+// arguments), as `pr`. `stdin` is nil for none.
 @(private)
-start :: proc(c: ^Conn, pr: ^Proc, stdin: ^os.File, mode, arg: string) -> string {
+start :: proc(c: ^Conn, pr: ^Proc, stdin: ^os.File, args: ..string) -> string {
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, "ssh", "-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=10")
 	if c.control != "" {
@@ -193,7 +195,8 @@ start :: proc(c: ^Conn, pr: ^Proc, stdin: ^os.File, mode, arg: string) -> string
 		append(&cmd, "-o", "ControlMaster=auto", "-o", control, "-o", "ControlPersist=10m")
 	}
 	// `--` so a host can't be taken for an option.
-	append(&cmd, "--", c.host, "sh", "-c", script, "sh", mode, arg)
+	append(&cmd, "--", c.host, "sh", "-c", script, "sh")
+	append(&cmd, ..args)
 
 	out_r, out_w, err1 := os.pipe()
 	if err1 != nil do return "can't make a pipe"

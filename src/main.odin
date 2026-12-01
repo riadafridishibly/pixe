@@ -12,12 +12,14 @@ import "remote"
 USAGE :: `usage: pixe [options] <dir | image.jpg | images... | [user@]host:dir>
        pixe --bench-thumbs [--size=512] [--threads=N] <dir...>
 
-Folders are scanned recursively; hidden files and folders are skipped.
+Folders are scanned recursively; hidden files and folders are skipped unless
+--hidden is given.
 host:dir lists a folder on another machine over ssh (Linux hosts). Images are
 shown at screen size: zooming in doesn't go past that yet.
 
 options:
   --no-recursive    only read the top level of each folder
+  --hidden          also scan files and folders whose names start with "."
   -j N              threads that scan folders (default: one per core, up to 16)
   --strip-gap=PTS   gap between images while swiping (default 20)
   --thumb-size=PTS  thumbnail row height (default 200)
@@ -39,6 +41,7 @@ Options :: struct {
 	bench:        bool,
 	stats:        bool,
 	no_recursive: bool,
+	hidden:       bool,
 	size:         int,
 	threads:      int,
 	scan_threads: int,
@@ -79,6 +82,8 @@ main :: proc() {
 			opts.stats = true
 		case arg == "--no-recursive":
 			opts.no_recursive = true
+		case arg == "--hidden":
+			opts.hidden = true
 		case arg == "--folders":
 			opts.folders = true
 		case arg == "--folder-view":

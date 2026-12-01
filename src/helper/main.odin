@@ -2,7 +2,7 @@
 // for Linux and linked statically against musl (build.sh), so it runs
 // whatever libc the host has. src/remote uploads it and starts it.
 //
-//   pixe-remote scan <folder, hex-encoded>
+//   pixe-remote scan <folder, hex-encoded> [--hidden] [--no-recursive]
 //
 // writes REMOTE_MAGIC, then the scan records in src/library/remote.odin. The
 // folder is hex-encoded so no shell between here and pixe has to quote it.
@@ -33,13 +33,20 @@ MAX_WORKERS :: 16
 out: library.Record_Writer
 
 main :: proc() {
-	if len(os.args) == 3 && os.args[1] == "scan" do scan(os.args[2])
+	if len(os.args) >= 3 && os.args[1] == "scan" do scan(os.args[2], os.args[3:])
 	if len(os.args) == 3 && os.args[1] == "serve" do serve()
-	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> | serve -")
+	usage()
+}
+
+usage :: proc() -> ! {
+	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> [--hidden] [--no-recursive] | serve -")
 	os.exit(2)
 }
 
-scan :: proc(arg: string) -> ! {
+scan :: proc(arg: string, flags: []string) -> ! {
+	s: library.Scanner
+	recursive := true
+	for f in flags do if !library.parse_scan_flag(f, &s.hidden, &recursive) do usage()
 	raw, ok := hex.decode(transmute([]u8)arg)
 	if !ok {
 		fmt.eprintln("pixe-remote: bad folder argument")
@@ -59,9 +66,8 @@ scan :: proc(arg: string) -> ! {
 	bufio.writer_init(&out.w, os.to_writer(os.stdout), 64 * 1024)
 	bufio.writer_write_string(&out.w, library.REMOTE_MAGIC)
 
-	s: library.Scanner
 	s.on_folder = proc(dir: string, names: []library.Found) {library.write_folder(&out, dir, names)}
-	library.scan_start(&s, {abs}, true)
+	library.scan_start(&s, {abs}, recursive)
 	for !library.scan_done(&s) && out.err == nil {
 		time.sleep(PROGRESS_INTERVAL)
 		library.write_progress(&out, library.scan_progress(&s), false)

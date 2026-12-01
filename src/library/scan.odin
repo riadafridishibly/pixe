@@ -34,6 +34,8 @@ Scanner :: struct {
 	// pixe-remote's: when set, gets each folder with images instead of the
 	// list. Called from the workers without the mutex held.
 	on_folder:   proc(dir: string, names: []Found),
+	hidden:      bool, // also walk names starting with "."; set before scan_start
+	recursive:   bool, // scan_start's
 
 	mutex:       sync.Mutex,
 	cond:        sync.Cond,
@@ -111,6 +113,15 @@ Progress :: struct {
 	remote_errors:               [dynamic]string, // "host: why"
 }
 
+// Whether the walk leaves out a folder entry. "." and "..", and the "._" files
+// macOS leaves on other filesystems, are always left out.
+@(private)
+skip_entry :: proc(s: ^Scanner, name: string) -> bool {
+	if len(name) == 0 do return true
+	if name[0] != '.' do return false
+	return !s.hidden || name == "." || name == ".." || strings.has_prefix(name, "._")
+}
+
 // Starts walking `args`: folders (recursively unless told otherwise) and
 // image files. A single image argument scans just its folder, and that image
 // is available as `start_id` right away. `threads` 0 means one per core, up
@@ -119,6 +130,7 @@ Progress :: struct {
 scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 0, remotes: []^Remote = nil) {
 	list_init(&s.list)
 	s.remotes = remotes
+	s.recursive = recursive
 	s.start_id = -1
 	s.started = time.tick_now()
 	s.threads = threads if threads > 0 else clamp(os.get_processor_core_count(), 1, MAX_SCAN_THREADS)

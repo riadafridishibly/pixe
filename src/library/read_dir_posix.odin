@@ -28,8 +28,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 		}
 		cname := cstring(raw_data(e.d_name[:]))
 		name := string(cname)
-		// Also skips "." and "..", and the "._" files macOS leaves on other filesystems.
-		if len(name) == 0 || name[0] == '.' do continue
+		if skip_entry(s, name) do continue
 
 		type := e.d_type
 		st: posix.stat_t

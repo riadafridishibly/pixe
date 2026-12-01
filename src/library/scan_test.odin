@@ -9,11 +9,11 @@ import "core:testing"
 // Run with ./build.sh test.
 
 @(private = "file")
-names_found :: proc(args: []string, recursive := true) -> []string {
+names_found :: proc(args: []string, recursive := true, hidden := false) -> []string {
 	// The scan's threads free what scan_start allocates with their own
 	// context, which is the plain heap, not the test runner's allocator.
 	context.allocator = runtime.heap_allocator()
-	s: Scanner
+	s := Scanner{hidden = hidden}
 	scan_start(&s, args, recursive)
 	scan_wait(&s)
 	out := make([dynamic]string, context.temp_allocator)
@@ -89,6 +89,10 @@ overlapping_arguments :: proc(t: ^testing.T) {
 	cache := fmt.tprintf("%s/cache", lib)
 	testing.expect(t, slice.equal(names_found({lib, cache}), []string{"a.jpg", "b.jpg", "d.jpg"}))
 	testing.expect(t, slice.equal(names_found({lib, fmt.tprintf("%s/d.jpg", cache)}), []string{"a.jpg", "b.jpg", "d.jpg"}))
+
+	// --hidden walks into it, still once per image.
+	testing.expect(t, slice.equal(names_found({lib}, hidden = true), []string{"a.jpg", "b.jpg", "c.jpg"}))
+	testing.expect(t, slice.equal(names_found({lib, hidden}, hidden = true), []string{"a.jpg", "b.jpg", "c.jpg"}))
 
 	// Without recursion a folder covers only its own files.
 	testing.expect(t, slice.equal(names_found({lib, y}, false), AB))
