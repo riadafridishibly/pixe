@@ -27,7 +27,7 @@ Image :: struct {
 	handle:       rawptr, // turbojpeg
 	png:          ^Png_Image,
 	data:         []u8, // the file, or the RAW file's preview
-	w, h:         int, // output size, after a JPEG's DCT scaling
+	w, h:         int, // output size: after a JPEG's DCT scaling, or a PNG's shrink
 	src_w, src_h: int,
 	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
 	icc:          []u8, // embedded ICC profile, owned; nil if there is none
@@ -39,6 +39,7 @@ Image :: struct {
 
 // Decodes RGBA8 into `dst`, which must hold at least w*h*4 bytes. On
 // failure, `detail` holds the library's message (allocated, may be empty).
+// Once per Image: libpng frees its state after the first decode.
 image_decode :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string) {
 	assert(len(dst) >= img.w * img.h * 4)
 	#partial switch img.format {
@@ -87,9 +88,8 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	return
 }
 
-// Opens a JPEG, a PNG, or a RAW file's embedded preview. A JPEG is scaled as
-// jpeg_open does; a PNG has no scaled decode, so it opens at full size, and
-// fails with .Too_Large when its longer side exceeds `limit_px`. For a RAW
+// Opens a JPEG, a PNG, or a RAW file's embedded preview, sized as
+// jpeg_open or png_open_data does. For a RAW
 // file only the preview is read, with the RAW's orientation. With `exif`,
 // also reads the file's camera details into img.exif: from the file already
 // in memory, or from the RAW's IFDs.
@@ -109,7 +109,7 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 			img, err, detail = jpeg_open_data(data, max_px, limit_px, by_short)
 			if err == .None && exif do img.exif, img.has_exif = jpeg_exif(img.data)
 		} else {
-			img, err, detail = png_open_data(data, limit_px, exif)
+			img, err, detail = png_open_data(data, max_px, limit_px, by_short, exif)
 		}
 		return
 	case .Raw:

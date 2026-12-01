@@ -42,11 +42,18 @@ foreign png {
 	png_image_free :: proc(image: ^Png_Image) ---
 }
 
-// Opens PNG bytes, which the Image takes over (context.allocator), at full
-// size: libpng has no scaled decode. Fails with .Too_Large when the longer
-// side exceeds `limit_px` (0 = no limit). With `exif`, also reads the
-// camera details from an eXIf chunk.
-png_open_data :: proc(data: []u8, limit_px := 0, exif := false) -> (img: Image, err: Error, detail: string) {
+// The most pixels a PNG may have (1 GB as RGBA8). The size comes from the
+// header, which a few compressed bytes can make huge.
+PNG_MAX_PIXELS :: 1 << 28
+
+// Opens PNG bytes, which the Image takes over (context.allocator). libpng
+// has no scaled decode, so png_decode decodes at full size and shrinks the
+// result: to `max_px` on the longer side (the shorter one with `by_short`)
+// if the image is larger, and to `limit_px` on the longer side if it is
+// still larger than that (0 = no limit for either). Fails with .Too_Large
+// beyond PNG_MAX_PIXELS. With `exif`, also reads the camera details from
+// an eXIf chunk.
+png_open_data :: proc(data: []u8, max_px := 0, limit_px := 0, by_short := false, exif := false) -> (img: Image, err: Error, detail: string) {
 	if len(data) == 0 {
 		delete(data)
 		return {}, .Empty, ""
@@ -59,11 +66,17 @@ png_open_data :: proc(data: []u8, limit_px := 0, exif := false) -> (img: Image, 
 		return {}, .Header, detail
 	}
 	img.src_w, img.src_h = int(img.png.width), int(img.png.height)
-	img.w, img.h = img.src_w, img.src_h
-	if limit_px > 0 && max(img.w, img.h) > limit_px {
+	if img.src_w * img.src_h > PNG_MAX_PIXELS {
 		image_close(&img)
 		return {}, .Too_Large, ""
 	}
+	scale := 1.0
+	if max_px > 0 {
+		side := min(img.src_w, img.src_h) if by_short else max(img.src_w, img.src_h)
+		scale = min(1, f64(max_px) / f64(side))
+	}
+	if limit_px > 0 do scale = min(scale, f64(limit_px) / f64(max(img.src_w, img.src_h)))
+	img.w, img.h = max(1, int(f64(img.src_w) * scale + 0.5)), max(1, int(f64(img.src_h) * scale + 0.5))
 	img.alpha = img.png.format & PNG_FORMAT_FLAG_ALPHA != 0
 	img.png.format = PNG_FORMAT_RGBA
 	img.png.flags |= PNG_IMAGE_FLAG_16BIT_sRGB
@@ -76,8 +89,14 @@ png_open_data :: proc(data: []u8, limit_px := 0, exif := false) -> (img: Image, 
 
 @(private)
 png_decode :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string) {
-	if png_image_finish_read(img.png, nil, raw_data(dst), i32(img.w * 4), nil) == 0 {
+	full := dst
+	if img.w != img.src_w || img.h != img.src_h do full = make([]u8, img.src_w * img.src_h * 4)
+	defer if raw_data(full) != raw_data(dst) do delete(full)
+	if png_image_finish_read(img.png, nil, raw_data(full), i32(img.src_w * 4), nil) == 0 {
 		return .Decode, png_message(img.png)
+	}
+	if raw_data(full) != raw_data(dst) && !resize_srgb(full, img.src_w, img.src_h, dst, img.w, img.h) {
+		return .Decode, strings.clone("couldn't shrink the image")
 	}
 	return .None, ""
 }

@@ -1,22 +1,8 @@
 package cache
 
-import "core:c"
 import "core:strings"
 import "../color"
 import "../decode"
-
-// stb_image_resize2, built by build.sh from the copy Odin ships, as Odin's
-// own bindings look for prebuilt libraries in the compiler's folder, which
-// has none for Linux: pixe-remote links a Linux build of it.
-foreign import stbir "../../build/stb/libstb_image_resize2.a"
-
-@(private = "file")
-STBIR_RGBA :: 4
-
-@(private = "file", default_calling_convention = "c")
-foreign stbir {
-	stbir_resize_uint8_srgb :: proc(input: [^]u8, input_w, input_h: c.int, input_stride: i64, output: [^]u8, output_w, output_h: c.int, output_stride: i64, layout: c.int) -> [^]u8 ---
-}
 
 THUMB_MAX_LONG :: 4096 // long side cap, for panoramas
 
@@ -121,7 +107,7 @@ shrink :: proc(pixels: []u8, w, h, sw, sh, quality: int, allocator := context.al
 	small = pixels
 	if sw != w || sh != h {
 		small = make([]u8, sw * sh * 4, allocator)
-		if stbir_resize_uint8_srgb(raw_data(pixels), c.int(w), c.int(h), 0, raw_data(small), c.int(sw), c.int(sh), 0, STBIR_RGBA) == nil {
+		if !decode.resize_srgb(pixels, w, h, small, sw, sh) {
 			delete(small, allocator)
 			return nil, nil, false
 		}

@@ -206,3 +206,40 @@ png_interlaced :: proc(t: ^testing.T) {
 	if !ok do return
 	testing.expect(t, slice.equal(pixels, []u8{1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255}))
 }
+
+// Shrunk on the CPU to max_px on the longer side, or the shorter one with
+// by_short; limit_px caps the longer side.
+@(test)
+png_shrinks :: proc(t: ^testing.T) {
+	rows := make([]u8, 8 * 4 * 3, context.temp_allocator)
+	for i := 0; i < len(rows); i += 3 do rows[i], rows[i + 1], rows[i + 2] = 200, 100, 50
+	data := make_png(8, 4, 8, 2, rows)
+	Case :: struct {
+		max_px, limit_px: int,
+		by_short:         bool,
+		w, h:             int,
+	}
+	for c in ([]Case{{4, 0, false, 4, 2}, {2, 0, true, 4, 2}, {0, 2, false, 2, 1}, {100, 0, false, 8, 4}}) {
+		img, err, detail := png_open_data(slice.clone(data), c.max_px, c.limit_px, c.by_short)
+		defer image_close(&img)
+		defer delete(detail)
+		testing.expect_value(t, err, Error.None)
+		testing.expect_value(t, img.w, c.w)
+		testing.expect_value(t, img.h, c.h)
+		testing.expect_value(t, img.src_w, 8)
+		pixels := make([]u8, img.w * img.h * 4, context.temp_allocator)
+		derr, ddetail := image_decode(&img, pixels)
+		defer delete(ddetail)
+		testing.expect_value(t, derr, Error.None)
+		for i := 0; i < len(pixels); i += 4 do testing.expect(t, slice.equal(pixels[i:i + 4], []u8{200, 100, 50, 255}))
+	}
+}
+
+// The header's size is checked before anything is allocated for it.
+@(test)
+png_too_many_pixels :: proc(t: ^testing.T) {
+	data := make_png(100000, 100000, 8, 2, {})
+	_, err, detail := png_open_data(slice.clone(data))
+	defer delete(detail)
+	testing.expect_value(t, err, Error.Too_Large)
+}

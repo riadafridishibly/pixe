@@ -166,7 +166,7 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 | Windows, input | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
-| PNG | libpng's simplified API, at full size (it has no scaled decode). The ICC profile and EXIF orientation come from our own walk over the chunks. Transparent pixels show the window's background, in thumbnails too |
+| PNG | libpng's simplified API. It has no scaled decode, so a PNG larger than needed is decoded at full size and shrunk on the CPU with stb_image_resize2. The ICC profile and EXIF orientation come from our own walk over the chunks. Transparent pixels show the window's background, in thumbnails too |
 | RAW | Our own TIFF walker finds the largest embedded JPEG preview, which libjpeg-turbo decodes. [flashraw](https://github.com/ybouane/flashraw) (Rust, through its C API) develops the sensor data; it is pinned to one commit, with every crate under it locked in `third_party/flashraw/Cargo.lock` |
 | Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
