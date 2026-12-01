@@ -11,7 +11,7 @@ import "library"
 // covers `opts.size`, across the worker pool, and report images per second.
 // Needs no window or GPU, so it runs over SSH on the Linux box too.
 run_bench :: proc(opts: Options) -> bool {
-	scan := library.Scanner{hidden = opts.hidden}
+	scan := library.Scanner{hidden = opts.hidden, no_skip = opts.no_skip, min_size = opts.min_size}
 	library.scan_start(&scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads)
 	defer library.scan_destroy(&scan)
 	library.scan_wait(&scan)

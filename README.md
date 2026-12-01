@@ -73,7 +73,7 @@ pixe --folder-view ~/Pictures   # browse one folder at a time, subfolders as til
 pixe me@server:Pictures         # a folder on another machine, over ssh
 ```
 
-The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped unless `--hidden` is given, and symlinks to folders are not followed.
+The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped unless `--hidden` is given, and symlinks to folders are not followed. Folders that hold dependencies or app resources rather than photos are skipped too, unless `--no-skip` is given: `node_modules`, `bower_components`, `__pycache__`, `site-packages`, `Pods`, `DerivedData`, Go's `pkg/mod`, and `.app`, `.framework`, `.bundle` and `.xcassets` folders. Cache folders marked with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) are always skipped. A folder named on the command line is always scanned.
 
 ### Remote folders
 
@@ -91,6 +91,8 @@ The helper is built with zig, and the C libraries it links (libjpeg-turbo, libpn
 |---|---|
 | `--no-recursive` | Read only the top level of each folder |
 | `--hidden` | Also scan files and folders whose names start with `.` (`._` files from macOS are always skipped) |
+| `--no-skip` | Also scan `node_modules`, `.app` bundles and the other dependency and app folders listed above (not `CACHEDIR.TAG` folders) |
+| `--min-size=SIZE` | Leave out images smaller than `SIZE` bytes, such as icons; takes `k` and `m` (`20k`, `1m`). Images named on the command line still open |
 | `-j N` | Threads that scan folders (default: one per core, up to 16) |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |

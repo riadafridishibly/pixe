@@ -110,14 +110,27 @@ thumb_requests_round_trip :: proc(t: ^testing.T) {
 // The helper's scanner reads back the options pixe's scanner was given.
 @(test)
 scan_flags_round_trip :: proc(t: ^testing.T) {
-	for hidden in ([]bool{false, true}) {
-		for recursive in ([]bool{false, true}) {
-			s := Scanner{hidden = hidden, recursive = recursive}
-			got_hidden, got_recursive := false, true
-			for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got_hidden, &got_recursive))
-			testing.expect(t, got_hidden == hidden && got_recursive == recursive)
-		}
+	for i in 0 ..< 16 {
+		s := Scanner{hidden = i & 1 != 0, no_skip = i & 2 != 0, recursive = i & 4 != 0, min_size = 20 << 10 if i & 8 != 0 else 0}
+		got := Scanner{recursive = true}
+		for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got))
+		testing.expect(t, got.hidden == s.hidden && got.no_skip == s.no_skip && got.recursive == s.recursive && got.min_size == s.min_size)
 	}
-	h, r := false, true
-	testing.expect(t, !parse_scan_flag("--bogus", &h, &r))
+	got: Scanner
+	testing.expect(t, !parse_scan_flag("--bogus", &got))
+	testing.expect(t, !parse_scan_flag("--min-size=x", &got))
+}
+
+@(test)
+parse_size_units :: proc(t: ^testing.T) {
+	Case :: struct {
+		text: string,
+		n:    i64,
+		ok:   bool,
+	}
+	for c in ([]Case{{"0", 0, true}, {"500", 500, true}, {"20k", 20 << 10, true}, {"2M", 2 << 20, true},
+		{"", 0, false}, {"k", 0, false}, {"-1", 0, false}, {"1g", 0, false}, {"1.5k", 0, false}, {"9000000000000000m", 0, false}}) {
+		n, ok := parse_size(c.text)
+		testing.expectf(t, ok == c.ok && (!ok || n == c.n), "%q: got %d %v", c.text, n, ok)
+	}
 }

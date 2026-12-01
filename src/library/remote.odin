@@ -2,7 +2,9 @@ package library
 
 import "core:bufio"
 import "core:encoding/endian"
+import "core:fmt"
 import "core:io"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 
@@ -171,21 +173,48 @@ put_str :: proc(rw: ^Record_Writer, s: string) {
 scan_flags :: proc(s: ^Scanner, allocator := context.temp_allocator) -> []string {
 	flags := make([dynamic]string, allocator)
 	if s.hidden do append(&flags, "--hidden")
+	if s.no_skip do append(&flags, "--no-skip")
 	if !s.recursive do append(&flags, "--no-recursive")
+	if s.min_size > 0 do append(&flags, fmt.aprintf("--min-size=%d", s.min_size, allocator = allocator))
 	return flags[:]
 }
 
-// Sets what one of scan_flags' flags says; false for one it doesn't know.
-parse_scan_flag :: proc(flag: string, hidden, recursive: ^bool) -> bool {
+// Sets in `s` what one of scan_flags' flags says; false for one it doesn't
+// know.
+parse_scan_flag :: proc(flag: string, s: ^Scanner) -> bool {
+	if strings.has_prefix(flag, "--min-size=") {
+		n, ok := parse_size(flag[len("--min-size="):])
+		if ok do s.min_size = n
+		return ok
+	}
 	switch flag {
 	case "--hidden":
-		hidden^ = true
+		s.hidden = true
+	case "--no-skip":
+		s.no_skip = true
 	case "--no-recursive":
-		recursive^ = false
+		s.recursive = false
 	case:
 		return false
 	}
 	return true
+}
+
+// A byte count, with an optional k or m suffix (1024, 1024²): "500", "20k",
+// "1m". False for anything else, or a negative count.
+parse_size :: proc(text: string) -> (n: i64, ok: bool) {
+	digits, unit := text, i64(1)
+	if len(text) > 0 {
+		switch text[len(text) - 1] {
+		case 'k', 'K':
+			digits, unit = text[:len(text) - 1], 1 << 10
+		case 'm', 'M':
+			digits, unit = text[:len(text) - 1], 1 << 20
+		}
+	}
+	n, ok = strconv.parse_i64_of_base(digits, 10)
+	if !ok || n < 0 || n > max(i64) / unit do return 0, false
+	return n * unit, true
 }
 
 // Client side, on the root's own thread: reads the helper's records into the
