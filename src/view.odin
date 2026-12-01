@@ -353,17 +353,19 @@ image_quad :: proc(v: ^Viewer, s: Slot, pos: int, x: f32) -> (rect: gfx.Rect, uv
 
 // Asks for the current image at full size once its texels are drawn larger
 // than screen pixels. A RAW file is developed instead: always with the switch
-// on RAW, otherwise once it is drawn larger than its preview (a full-size
-// preview is decoded at full size first). Only once the strip has come to
-// rest, so images passed on the way aren't developed.
+// on RAW or adjustments set, otherwise once it is drawn larger than its
+// preview (a full-size preview is decoded at full size first); again when it
+// was developed with other adjustments. One develop at a time: the next one
+// is asked for when it arrives. Only once the strip has come to rest, so
+// images passed on the way aren't developed.
 request_full_size :: proc(v: ^Viewer) {
 	if v.state != .Idle do return
 	s, ok := current_image(v)
 	if !ok || s.full == .Requested || s.full == .Failed do return
-	if s.full == .Done && (!s.raw || s.developed) do return
+	if s.full == .Done && (!s.raw || s.developed && s.adjust == v.adjust) do return
 	size := current_size(v, s^)
 	drawn := max(size.x, size.y)
-	develop := s.raw && (v.raw_mode || drawn > f32(max(s.src_w, s.src_h)))
+	develop := s.raw && (v.raw_mode || s.developed || v.adjust != {} || drawn > f32(max(s.src_w, s.src_h)))
 	if !develop {
 		if s.full == .Done do return
 		have := max(s.tex.w, s.tex.h)
@@ -374,7 +376,7 @@ request_full_size :: proc(v: ^Viewer) {
 	s.full = .Requested
 	s.developing = develop
 	// The file the slot shows, which the switch may have just moved away from.
-	loader_request(&v.loader, file_of(v, id, s.raw), id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop)
+	loader_request(&v.loader, file_of(v, id, s.raw), id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop, adjust = v.adjust)
 }
 
 // The current image's shape or full size changed (developed, or the other

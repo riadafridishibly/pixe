@@ -20,6 +20,7 @@ import SDL "vendor:sdl3"
 Copy_Job :: struct {
 	path:      string, // owned
 	develop:   bool, // a RAW shown developed: develop it again rather than take its preview
+	adjust:    decode.Adjustments, // as it was developed
 	turns:     int, // the user's quarter turns
 	wake_type: u32,
 	done:      bool, // atomic; the main thread takes over once set
@@ -44,7 +45,10 @@ copy_image :: proc(v: ^Viewer) {
 	path, _ := source_of(v, id)
 	s, ok := v.slots[id]
 	job := new(Copy_Job)
-	job^ = {path = path, develop = ok && s.developed, turns = v.view.turns, wake_type = v.loader.wake_type}
+	// As shown, or with the develop settings when its develop hasn't arrived.
+	develop := ok && (s.developed || v.adjust != {} && shows_raw(v))
+	adjust := s.adjust if s.developed else v.adjust
+	job^ = {path = path, develop = develop, adjust = adjust, turns = v.view.turns, wake_type = v.loader.wake_type}
 	v.chrome.copy_job = job
 	v.dirty = true
 	thread.create_and_start_with_poly_data(job, copy_worker, self_cleanup = true)
@@ -115,7 +119,7 @@ copy_worker :: proc(job: ^Copy_Job) {
 	w, h, orientation: int
 	icc: []u8
 	if job.develop {
-		d, err, detail := decode.raw_develop(job.path)
+		d, err, detail := decode.raw_develop(job.path, adjust = job.adjust)
 		defer delete(detail)
 		if err != .None {
 			job.err = strings.concatenate({decode.error_message(err), " ", detail})

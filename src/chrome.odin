@@ -19,9 +19,10 @@ import "ui"
 import SDL "vendor:sdl3"
 
 // Image mode controls, laid out with Clay: a back button to the library on
-// the left; on the right the JPEG | RAW switch and an (i) button that slides
-// in an info drawer over the image. The controls fade out when the mouse
-// rests and come back when it moves; they stay while the drawer is open.
+// the left; on the right the JPEG | RAW switch, an adjust button for a RAW
+// that opens a panel of develop settings, and an (i) button that slides in
+// an info drawer over the image. The controls fade out when the mouse rests
+// and come back when it moves; they stay while the drawer or panel is open.
 //
 // Sizes are points.
 
@@ -38,6 +39,10 @@ DRAWER_PAD :: 20
 DRAWER_SLIDE :: 0.22 // seconds
 DRAWER_LABEL_W :: 104
 COPIED_SHOWN :: 1500 * time.Millisecond // how long a copy button reads "Copied" or "Can't copy"
+PANEL_W :: 280 // the adjust panel
+PANEL_PAD :: 16
+KNOB :: 16 // the exposure slider's knob
+EXPOSURE_MAX :: 3 // EV either way
 
 CHROME_BG :: clay.Color{0.08, 0.08, 0.09, 0.62}
 CHROME_HOVER :: clay.Color{0.2, 0.2, 0.21, 0.8}
@@ -57,7 +62,17 @@ Chrome_Hit :: enum u8 {
 	Copy_Link,
 	Copy_Image,
 	Copy_Path,
+	Adjust,
+	Exposure,
+	Wb_As_Shot,
+	Wb_Auto,
+	Wb_Daylight,
+	Hl_Clip,
+	Hl_Blend,
+	Hl_Rebuild,
+	Adjust_Reset,
 	Control, // a control that does nothing when clicked, like the lone RAW tag
+	Panel,
 	Drawer,
 }
 
@@ -75,7 +90,17 @@ HIT_IDS := [Chrome_Hit]string {
 	.Jpeg    = "jpeg",
 	.Raw     = "raw",
 	.Info    = "info",
+	.Adjust       = "adjust",
+	.Exposure     = "exposure",
+	.Wb_As_Shot   = "wb_as_shot",
+	.Wb_Auto      = "wb_auto",
+	.Wb_Daylight  = "wb_daylight",
+	.Hl_Clip      = "hl_clip",
+	.Hl_Blend     = "hl_blend",
+	.Hl_Rebuild   = "hl_rebuild",
+	.Adjust_Reset = "adjust_reset",
 	.Control = "status",
+	.Panel   = "panel",
 	.Drawer  = "drawer",
 }
 
@@ -84,6 +109,8 @@ Chrome :: struct {
 	alpha:     f32, // 0..1, the controls' opacity
 	drawer:    f32, // 0 closed .. 1 open, linear in time
 	info_open: bool,
+	adjust_open: bool, // the adjust panel, shown while the image is a RAW
+	sliding:   bool, // dragging the exposure knob
 	pointer:   [2]f32, // points
 	inside:    bool, // pointer in the window
 	moved_at:  time.Tick,
@@ -114,7 +141,7 @@ chrome_destroy :: proc(v: ^Viewer) {
 chrome_target :: proc(v: ^Viewer) -> f32 {
 	c := &v.chrome
 	if v.mode != .Image || v.n == 0 do return 0
-	if c.info_open || c.hover != .None do return 1
+	if c.info_open || panel_shown(v) || c.hover != .None do return 1
 	return 1 if c.inside && time.tick_since(c.moved_at) < CHROME_IDLE else 0
 }
 
@@ -168,9 +195,18 @@ chrome_motion :: proc(v: ^Viewer, x, y: f32) {
 	c.pointer = {x, y}
 	c.inside = true
 	c.moved_at = time.tick_now()
+	if c.sliding {
+		exposure_at(v, x)
+		return
+	}
 	hover := hit_test(v, false)
 	if v.mode == .Image && (hover != c.hover || c.alpha < 1) do v.dirty = true
 	c.hover = hover
+}
+
+// The left button went up.
+chrome_release :: proc(v: ^Viewer) {
+	v.chrome.sliding = false
 }
 
 chrome_leave :: proc(v: ^Viewer) {
@@ -210,7 +246,23 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 		copy_image(v)
 	case .Copy_Path:
 		copy_path(v)
-	case .Control, .Drawer:
+	case .Adjust:
+		c.adjust_open = !c.adjust_open
+		c.info_open = false
+	case .Exposure:
+		c.sliding = true
+		exposure_at(v, x)
+	case .Wb_As_Shot, .Wb_Auto, .Wb_Daylight:
+		a := v.adjust
+		a.white_balance = .As_Shot if hit == .Wb_As_Shot else .Auto if hit == .Wb_Auto else .Daylight
+		set_adjust(v, a)
+	case .Hl_Clip, .Hl_Blend, .Hl_Rebuild:
+		a := v.adjust
+		a.highlights = .Clip if hit == .Hl_Clip else .Blend if hit == .Hl_Blend else .Reconstruct
+		set_adjust(v, a)
+	case .Adjust_Reset:
+		set_adjust(v, {})
+	case .Control, .Panel, .Drawer:
 	}
 	v.dirty = true
 	return true
@@ -218,8 +270,17 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 
 chrome_toggle_info :: proc(v: ^Viewer) {
 	v.chrome.info_open = !v.chrome.info_open
+	v.chrome.adjust_open = false
 	v.chrome.moved_at = time.tick_now()
 	v.dirty = true
+}
+
+// Closes the adjust panel if it is shown. Returns whether it was.
+chrome_close_panel :: proc(v: ^Viewer) -> bool {
+	if !panel_shown(v) do return false
+	v.chrome.adjust_open = false
+	v.dirty = true
+	return true
 }
 
 // Leaving image mode: the drawer closes, and the controls start hidden
@@ -227,17 +288,22 @@ chrome_toggle_info :: proc(v: ^Viewer) {
 chrome_reset :: proc(v: ^Viewer) {
 	c := &v.chrome
 	c.info_open = false
+	c.adjust_open = false
+	c.sliding = false
 	c.drawer = 0
 	c.alpha = 0
 	c.hover = .None
 	c.moved_at = {}
 }
 
-// Takes scroll events over the open drawer. Returns whether it did.
+// Takes scroll events over the open drawer or adjust panel. Returns whether
+// it did.
 chrome_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) -> bool {
 	c := &v.chrome
-	if v.mode != .Image || c.drawer == 0 || v.gesture != .None || v.state == .Tracking do return false
-	if c.hover != .Drawer && c.hover != .Close do return false
+	if v.mode != .Image || v.gesture != .None || v.state == .Tracking do return false
+	// Over the adjust panel: taken, so the image behind it doesn't zoom or move.
+	if panel_shown(v) && (c.hover == .Panel || c.hover >= .Exposure && c.hover <= .Adjust_Reset) do return true
+	if c.drawer == 0 || c.hover != .Drawer && c.hover != .Close do return false
 	if se.mods & {.Cmd, .Ctrl} != {} do return true
 	// Clay scrolls 10 points per unit.
 	d := [2]f32{se.dx, se.dy} if se.precise else [2]f32{se.dx, se.dy} * WHEEL_LINE
@@ -302,9 +368,11 @@ layout_chrome :: proc(v: ^Viewer) {
 			if can_show_grid(v) do layout_back(v)
 			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
 			layout_switch(v)
+			if shows_raw(v) do layout_adjust_button(v)
 			layout_info_button(v)
 		}
 		if c.drawer > 0 do layout_drawer(v, slide)
+		if panel_shown(v) do layout_panel(v)
 	}
 	ui.layer_end(&c.layer)
 	// The layout moved under a still pointer (the drawer sliding in, a
@@ -423,6 +491,180 @@ layout_info_button :: proc(v: ^Viewer) {
 		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
 	}) {
 		icon(.Info, color = fade(ui.FG, a))
+	}
+}
+
+// Whether the current image is shown from a RAW file that can be developed
+// here (not one on another machine, #57).
+shows_raw :: proc(v: ^Viewer) -> bool {
+	if v.n == 0 do return false
+	id := id_at(v, v.cur)
+	s, ok := v.slots[id]
+	return ok && s.raw && (v.scanning || !library.is_remote(v.list, id))
+}
+
+@(private = "file")
+panel_shown :: proc(v: ^Viewer) -> bool {
+	return v.chrome.adjust_open && shows_raw(v)
+}
+
+// Develops the current RAW (and any RAW after it) with `a`.
+@(private = "file")
+set_adjust :: proc(v: ^Viewer, a: decode.Adjustments) {
+	if a == v.adjust do return
+	v.adjust = a
+	// A develop that failed gets one more try with the new settings.
+	if s, ok := &v.slots[id_at(v, v.cur)]; ok && s.full == .Failed do s.full = .Done if s.full_tex.handle != nil else .None
+	request_full_size(v)
+	v.dirty = true
+}
+
+// Sets the exposure from the pointer's x over the slider, in 0.1 EV steps.
+@(private = "file")
+exposure_at :: proc(v: ^Viewer, x: f32) {
+	clay.SetCurrentContext(v.chrome.layer.ctx)
+	e := clay.GetElementData(clay.ID("exposure"))
+	if !e.found do return
+	b := e.boundingBox
+	t := clamp((x - b.x - KNOB / 2) / max(b.width - KNOB, 1), 0, 1)
+	a := v.adjust
+	a.exposure = math.round((2 * t - 1) * EXPOSURE_MAX * 10) / 10
+	set_adjust(v, a)
+}
+
+@(private = "file")
+layout_adjust_button :: proc(v: ^Viewer) {
+	a := v.chrome.alpha
+	on := v.chrome.adjust_open
+	bg := CHROME_ON if on else pill(v.chrome.hover == .Adjust)
+	if on && v.chrome.hover == .Adjust do bg = {1, 1, 1, 0.28}
+	if clay.UI()({
+		id = clay.ID("adjust"),
+		layout = {
+			sizing = {clay.SizingFixed(CHROME_H), clay.SizingFixed(CHROME_H)},
+			childAlignment = {.Center, .Center},
+		},
+		backgroundColor = fade(bg, a),
+		cornerRadius = clay.CornerRadiusAll(CHROME_H / 2),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		icon(.Sliders, color = fade(ui.FG, a))
+	}
+}
+
+// The develop settings, under the buttons on the right.
+@(private = "file")
+layout_panel :: proc(v: ^Viewer) {
+	c := &v.chrome
+	a := c.alpha
+	adj := v.adjust
+	if clay.UI()({
+		id = clay.ID("panel"),
+		floating = {
+			attachTo = .Parent,
+			attachment = {element = .RightTop, parent = .RightTop},
+			offset = {-CHROME_INSET, CHROME_INSET + CHROME_H + CHROME_GAP},
+			zIndex = 1,
+		},
+		layout = {
+			sizing = {width = clay.SizingFixed(PANEL_W)},
+			padding = {left = PANEL_PAD, right = 10, top = 10, bottom = PANEL_PAD},
+			childGap = 10,
+			layoutDirection = .TopToBottom,
+		},
+		backgroundColor = fade(DRAWER_BG, a),
+		cornerRadius = clay.CornerRadiusAll(14),
+		border = {color = fade(CHROME_EDGE, a), width = clay.BorderOutside(1)},
+	}) {
+		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}, childAlignment = {y = .Center}}}) {
+			clay.Text("Develop", text_cfg(16, fade(ui.FG, a), .Semibold))
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+			changed := adj != {}
+			if clay.UI()({
+				id = clay.ID("adjust_reset"),
+				layout = {sizing = {clay.SizingFixed(32), clay.SizingFixed(32)}, childAlignment = {.Center, .Center}},
+				backgroundColor = fade({1, 1, 1, 0.1} if changed && c.hover == .Adjust_Reset else {}, a),
+				cornerRadius = clay.CornerRadiusAll(16),
+			}) {
+				icon(.Reset, 16, fade(ui.FG if changed && c.hover == .Adjust_Reset else ui.DIM if changed else ui.FAINT, a))
+			}
+		}
+		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}, padding = {right = 6}, childGap = 6, layoutDirection = .TopToBottom}}) {
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {
+				clay.Text("Exposure", text_cfg(13, fade(ui.DIM, a)))
+				if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+				ev := adj.exposure
+				label := "0.0 EV" if ev == 0 else fmt.tprintf("%s%.1f EV", "+" if ev > 0 else "−", abs(ev))
+				clay.TextDynamic(label, text_cfg(13, fade(ui.FG, a)))
+			}
+			layout_slider(v, adj.exposure / EXPOSURE_MAX * 0.5 + 0.5, a)
+		}
+		choices(v, "White balance", {{"As shot", "wb_as_shot", .Wb_As_Shot}, {"Auto", "wb_auto", .Wb_Auto}, {"Daylight", "wb_daylight", .Wb_Daylight}},
+			Chrome_Hit.Wb_As_Shot + Chrome_Hit(adj.white_balance), a)
+		hl := Chrome_Hit.Hl_Clip
+		#partial switch adj.highlights {
+		case .Blend:
+			hl = .Hl_Blend
+		case .Reconstruct:
+			hl = .Hl_Rebuild
+		}
+		choices(v, "Highlights", {{"Clip", "hl_clip", .Hl_Clip}, {"Blend", "hl_blend", .Hl_Blend}, {"Rebuild", "hl_rebuild", .Hl_Rebuild}}, hl, a)
+	}
+}
+
+// A slider at t (0..1): a thin track with a round knob, in a row tall
+// enough to grab.
+@(private = "file")
+layout_slider :: proc(v: ^Viewer, t: f32, a: f32) {
+	track :: PANEL_W - PANEL_PAD - 10 - 6 - KNOB // the panel's inner width, less the knob
+	hover := v.chrome.hover == .Exposure || v.chrome.sliding
+	bar :: proc(w: clay.SizingAxis, col: clay.Color) {
+		if clay.UI()({layout = {sizing = {w, clay.SizingFixed(4)}}, backgroundColor = col, cornerRadius = clay.CornerRadiusAll(2)}) {}
+	}
+	if clay.UI()({
+		id = clay.ID("exposure"),
+		layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(24)}, childAlignment = {y = .Center}},
+	}) {
+		bar(clay.SizingFixed(math.round(t * track)), fade(ui.TRACK, a))
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(KNOB), clay.SizingFixed(KNOB)}},
+			backgroundColor = fade(ui.FG if hover else ui.DIM, a),
+			cornerRadius = clay.CornerRadiusAll(KNOB / 2),
+		}) {}
+		bar(clay.SizingGrow({}), fade(ui.TRACK, a))
+	}
+}
+
+@(private = "file")
+Choice :: struct {
+	label, id: string,
+	hit:       Chrome_Hit,
+}
+
+// A labeled row of segments, one of them on.
+@(private = "file")
+choices :: proc(v: ^Viewer, title: string, items: []Choice, on: Chrome_Hit, a: f32) {
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}, padding = {right = 6}, childGap = 6, layoutDirection = .TopToBottom}}) {
+		clay.TextDynamic(title, text_cfg(13, fade(ui.DIM, a)))
+		if clay.UI()({
+			layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(32)}, padding = clay.PaddingAll(3)},
+			backgroundColor = fade({1, 1, 1, 0.06}, a),
+			cornerRadius = clay.CornerRadiusAll(16),
+		}) {
+			for it in items {
+				bg: clay.Color
+				if it.hit == on do bg = CHROME_ON
+				else if v.chrome.hover == it.hit do bg = {1, 1, 1, 0.08}
+				if clay.UI()({
+					id = clay.ID(it.id),
+					layout = {sizing = {clay.SizingGrow({}), clay.SizingGrow({})}, childAlignment = {.Center, .Center}},
+					backgroundColor = fade(bg, a),
+					cornerRadius = clay.CornerRadiusAll(13),
+				}) {
+					clay.TextDynamic(it.label, text_cfg(13, fade(ui.FG if it.hit == on else ui.DIM, a), .Semibold if it.hit == on else .Medium))
+				}
+			}
+		}
 	}
 }
 
