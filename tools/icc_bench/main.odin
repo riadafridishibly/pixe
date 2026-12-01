@@ -106,7 +106,7 @@ main :: proc() {
 			fmt.eprintfln("%s: %s", path, decode.error_message(err))
 			continue
 		}
-		defer decode.jpeg_close(&j)
+		defer decode.image_close(&j)
 
 		need := j.w * j.h * 4
 		if len(buf) < need {
@@ -146,7 +146,7 @@ main :: proc() {
 		ok := true
 		for r in 0 ..< reps {
 			t := time.tick_now()
-			derr, ddetail := decode.jpeg_decode(&j, buf[:need])
+			derr, ddetail := decode.image_decode(&j, buf[:need])
 			dms[r] = ms_since(t)
 			delete(ddetail)
 			if derr != .None do ok = false
@@ -225,14 +225,14 @@ pool_worker :: proc(s: ^Pool) {
 			delete(buf)
 			buf = make([]u8, need)
 		}
-		_, ddetail := decode.jpeg_decode(&j, buf[:need])
+		_, ddetail := decode.image_decode(&j, buf[:need])
 		delete(ddetail)
 		if s.transform && img.profile != nil && img.profile.xform != nil {
 			t := time.tick_now()
 			cmsDoTransform(img.profile.xform, raw_data(buf), raw_data(buf), u32(j.w * j.h))
 			sync.atomic_add(&s.xform_ns, i64(time.tick_since(t)))
 		}
-		decode.jpeg_close(&j)
+		decode.image_close(&j)
 	}
 }
 

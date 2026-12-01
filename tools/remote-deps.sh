@@ -4,7 +4,8 @@
 #
 #   tools/remote-deps.sh x86_64|aarch64 OUT
 #
-# OUT gets libturbojpeg.a, liblcms2.a and libstb_image_resize2.a. The sources
+# OUT gets libturbojpeg.a, liblcms2.a, libpng16.a, libz.a and
+# libstb_image_resize2.a. The sources
 # are pinned to the releases Homebrew ships, checked against their SHA-256,
 # and downloaded once into build/remote-deps/dl. Updating one is a
 # deliberate change: read what changed upstream first.
@@ -20,6 +21,13 @@ JPEG_TURBO_SHA=c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f
 LCMS2=2.20
 LCMS2_URL=https://github.com/mm2/Little-CMS/releases/download/lcms$LCMS2/lcms2-$LCMS2.tar.gz
 LCMS2_SHA=18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9
+LIBPNG=1.6.59
+LIBPNG_URL=https://downloads.sourceforge.net/project/libpng/libpng16/$LIBPNG/libpng-$LIBPNG.tar.xz
+LIBPNG_SHA=d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389
+# zlib.net keeps only the latest release at the top level; fossils has them all.
+ZLIB=1.4
+ZLIB_URL=https://zlib.net/fossils/zlib-$ZLIB.tar.gz
+ZLIB_SHA=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
 
 dl=build/remote-deps/dl
 work=build/remote-deps/work-$arch
@@ -50,6 +58,30 @@ chmod +x "$work"/bin/*
 
 tar -xzf "$(fetch "$JPEG_TURBO_URL" "$JPEG_TURBO_SHA")" -C "$work"
 tar -xzf "$(fetch "$LCMS2_URL" "$LCMS2_SHA")" -C "$work"
+tar -xJf "$(fetch "$LIBPNG_URL" "$LIBPNG_SHA")" -C "$work"
+tar -xzf "$(fetch "$ZLIB_URL" "$ZLIB_SHA")" -C "$work"
+
+# Compiles C files in parallel into OUT/NAME.a: archive NAME DIR [CFLAGS...] -- FILES...
+archive() {
+	local name=$1 dir=$2 flags=() pids=()
+	shift 2
+	while [[ $1 != -- ]]; do flags+=("$1"); shift; done
+	shift
+	mkdir -p "$dir"
+	for f in "$@"; do
+		"$cc" -O2 -c "$f" "${flags[@]}" -o "$dir/$(basename "$(dirname "$f")")-$(basename "$f" .c).o" &
+		pids+=($!)
+	done
+	# A bare `wait` returns 0 whatever the jobs did.
+	for pid in "${pids[@]}"; do wait "$pid"; done
+	rm -f "$out/$name.a"
+	zig ar rcs "$out/$name.a" "$dir"/*.o
+}
+
+# zlib without gzip file I/O, for libpng and libjpeg-turbo (which otherwise
+# bundles its own, for its PNG support, and the two would clash).
+z=$work/zlib-$ZLIB
+archive libz "$work/zlib" -DHAVE_UNISTD_H -- "$z"/{adler32,compress,crc32,deflate,infback,inffast,inflate,inftrees,trees,uncompr,zutil}.c
 
 # libjpeg-turbo's x86 SIMD is assembly and needs nasm; ARM's NEON is C.
 simd=()
@@ -65,20 +97,27 @@ cmake -S "$work/libjpeg-turbo-$JPEG_TURBO" -B "$work/jpeg" -G "Unix Makefiles" \
 	-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$arch" \
 	-DCMAKE_C_COMPILER="$PWD/$cc" -DCMAKE_AR="$PWD/$work/bin/ar" -DCMAKE_RANLIB="$PWD/$work/bin/ranlib" \
 	-DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=0 -DENABLE_STATIC=1 -DWITH_TOOLS=0 -DWITH_TESTS=0 \
+	-DWITH_SYSTEM_ZLIB=1 -DZLIB_INCLUDE_DIR="$PWD/$z" -DZLIB_LIBRARY="$PWD/$out/libz.a" -DCMAKE_C_FLAGS="-I$PWD/$z" \
 	"${simd[@]}" >/dev/null
 cmake --build "$work/jpeg" --target turbojpeg-static -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
 cp "$work/jpeg/libturbojpeg.a" "$out/"
 
-mkdir -p "$work/lcms2"
-pids=()
-for f in "$work/lcms2-$LCMS2"/src/*.c; do
-	"$cc" -O2 -c "$f" -I"$work/lcms2-$LCMS2/include" -o "$work/lcms2/$(basename "$f" .c).o" &
-	pids+=($!)
-done
-# A bare `wait` returns 0 whatever the jobs did.
-for pid in "${pids[@]}"; do wait "$pid"; done
-rm -f "$out/liblcms2.a"
-zig ar rcs "$out/liblcms2.a" "$work"/lcms2/*.o
+archive liblcms2 "$work/lcms2" -I"$work/lcms2-$LCMS2/include" -- "$work/lcms2-$LCMS2"/src/*.c
+
+# libpng with the default configuration and its SIMD filters, as its CMake
+# build makes it.
+png=$work/libpng-$LIBPNG
+cp "$png/scripts/pnglibconf.h.prebuilt" "$png/pnglibconf.h"
+png_simd=()
+case $arch in
+	x86_64) png_simd=("$png"/intel/*.c) ;;
+	aarch64) png_simd=("$png"/arm/*.c) ;;
+esac
+png_flags=(-I"$png" -I"$z")
+[[ $arch == x86_64 ]] && png_flags+=(-DPNG_INTEL_SSE)
+archive libpng16 "$work/png" "${png_flags[@]}" -- \
+	"$png"/{png,pngerror,pngget,pngmem,pngpread,pngread,pngrio,pngrtran,pngrutil,pngset,pngtrans,pngwio,pngwrite,pngwtran,pngwutil}.c \
+	"${png_simd[@]}"
 
 "$cc" -O2 -c "$(odin root)/vendor/stb/src/stb_image_resize2.c" -o "$work/stb_image_resize2.o"
 rm -f "$out/libstb_image_resize2.a"

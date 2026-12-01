@@ -132,10 +132,10 @@ copy_worker :: proc(job: ^Copy_Job) {
 		job.err = strings.concatenate({decode.error_message(err), " ", detail})
 		return
 	}
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	pixels := make([]u8, j.w * j.h * 4)
 	defer delete(pixels)
-	derr, ddetail := decode.jpeg_decode(&j, pixels)
+	derr, ddetail := decode.image_decode(&j, pixels)
 	defer delete(ddetail)
 	if derr != .None {
 		job.err = strings.concatenate({decode.error_message(derr), " ", ddetail})
@@ -149,13 +149,13 @@ copy_worker :: proc(job: ^Copy_Job) {
 		icc = nil
 	}
 	rgba, w, h, orientation = pixels, j.w, j.h, j.orientation
-	job.tiff = tiff_encode(rgba, w, h, orientation, job.turns, icc)
+	job.tiff = tiff_encode(rgba, w, h, orientation, job.turns, icc, j.alpha)
 }
 
 // An uncompressed RGB TIFF of `rgba` (w x h as stored), shown upright for
 // EXIF `orientation` and then turned `turns` quarter turns clockwise, with
-// `icc` embedded when given.
-tiff_encode :: proc(rgba: []u8, w, h, orientation, turns: int, icc: []u8) -> []u8 {
+// `icc` embedded when given. With `alpha`, RGBA (unassociated alpha).
+tiff_encode :: proc(rgba: []u8, w, h, orientation, turns: int, icc: []u8, alpha := false) -> []u8 {
 	ow, oh := w, h
 	if gfx.swaps_axes(orientation) != (turns & 1 == 1) do ow, oh = h, w
 
@@ -165,33 +165,38 @@ tiff_encode :: proc(rgba: []u8, w, h, orientation, turns: int, icc: []u8) -> []u
 	SHORT :: 3
 	LONG :: 4
 	UNDEFINED :: 7
-	n_entries := 10 + (1 if len(icc) > 0 else 0)
+	spp := 4 if alpha else 3 // samples per pixel
+	n_entries := 10 + (1 if alpha else 0) + (1 if len(icc) > 0 else 0)
 	ifd_size := 2 + 12 * n_entries + 4
 	bits_at := 8 + ifd_size
-	icc_at := bits_at + 6
+	icc_at := bits_at + 2 * spp
 	pixels_at := (icc_at + len(icc) + 1) &~ 1 // word aligned
-	pixel_bytes := ow * oh * 3
+	pixel_bytes := ow * oh * spp
 	out := make([]u8, pixels_at + pixel_bytes)
 
 	put16 :: proc(b: []u8, at, v: int) {b[at], b[at + 1] = u8(v), u8(v >> 8)}
 	put32 :: proc(b: []u8, at, v: int) {put16(b, at, v & 0xFFFF); put16(b, at + 2, v >> 16)}
 	copy(out, "II*\x00")
 	put32(out, 4, 8)
-	entries := [?]Entry {
-		{256, LONG, 1, ow}, // ImageWidth
-		{257, LONG, 1, oh}, // ImageLength
-		{258, SHORT, 3, bits_at}, // BitsPerSample, 8 8 8
-		{259, SHORT, 1, 1}, // Compression: none
-		{262, SHORT, 1, 2}, // PhotometricInterpretation: RGB
-		{273, LONG, 1, pixels_at}, // StripOffsets
-		{277, SHORT, 1, 3}, // SamplesPerPixel
-		{278, LONG, 1, oh}, // RowsPerStrip: one strip
-		{279, LONG, 1, pixel_bytes}, // StripByteCounts
-		{284, SHORT, 1, 1}, // PlanarConfiguration: chunky
-		{34675, UNDEFINED, len(icc), icc_at}, // ICC profile
-	}
+	// In tag order, as TIFF requires.
+	entries := make([dynamic]Entry, 0, n_entries, context.temp_allocator)
+	append(
+		&entries,
+		Entry{256, LONG, 1, ow}, // ImageWidth
+		Entry{257, LONG, 1, oh}, // ImageLength
+		Entry{258, SHORT, spp, bits_at}, // BitsPerSample, 8 each
+		Entry{259, SHORT, 1, 1}, // Compression: none
+		Entry{262, SHORT, 1, 2}, // PhotometricInterpretation: RGB
+		Entry{273, LONG, 1, pixels_at}, // StripOffsets
+		Entry{277, SHORT, 1, spp}, // SamplesPerPixel
+		Entry{278, LONG, 1, oh}, // RowsPerStrip: one strip
+		Entry{279, LONG, 1, pixel_bytes}, // StripByteCounts
+		Entry{284, SHORT, 1, 1}, // PlanarConfiguration: chunky
+	)
+	if alpha do append(&entries, Entry{338, SHORT, 1, 2}) // ExtraSamples: unassociated alpha
+	if len(icc) > 0 do append(&entries, Entry{34675, UNDEFINED, len(icc), icc_at}) // ICC profile
 	put16(out, 8, n_entries)
-	for e, k in entries[:n_entries] {
+	for e, k in entries {
 		at := 10 + 12 * k
 		put16(out, at, e.tag)
 		put16(out, at + 2, e.type)
@@ -200,7 +205,7 @@ tiff_encode :: proc(rgba: []u8, w, h, orientation, turns: int, icc: []u8) -> []u
 		else do put32(out, at + 8, e.value)
 	}
 	put32(out, 10 + 12 * n_entries, 0) // no next IFD
-	for k in 0 ..< 3 do put16(out, bits_at + 2 * k, 8)
+	for k in 0 ..< spp do put16(out, bits_at + 2 * k, 8)
 	copy(out[icc_at:], icc)
 
 	// Each output pixel samples the stored pixel the quad shader would.
@@ -208,14 +213,14 @@ tiff_encode :: proc(rgba: []u8, w, h, orientation, turns: int, icc: []u8) -> []u
 	dst := out[pixels_at:]
 	for y in 0 ..< oh {
 		cy := (f32(y) + 0.5) / f32(oh)
-		row := dst[y * ow * 3:]
+		row := dst[y * ow * spp:]
 		for x in 0 ..< ow {
 			cx := (f32(x) + 0.5) / f32(ow)
 			u := uv.origin + cx * uv.axis_x + cy * uv.axis_y
 			sx := clamp(int(u.x * f32(w)), 0, w - 1)
 			sy := clamp(int(u.y * f32(h)), 0, h - 1)
 			src := rgba[(sy * w + sx) * 4:]
-			row[x * 3], row[x * 3 + 1], row[x * 3 + 2] = src[0], src[1], src[2]
+			copy(row[x * spp:][:spp], src[:spp])
 		}
 	}
 	return out

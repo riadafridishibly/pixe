@@ -1,22 +1,8 @@
 package cache
 
-import "core:c"
 import "core:strings"
 import "../color"
 import "../decode"
-
-// stb_image_resize2, built by build.sh from the copy Odin ships, as Odin's
-// own bindings look for prebuilt libraries in the compiler's folder, which
-// has none for Linux: pixe-remote links a Linux build of it.
-foreign import stbir "../../build/stb/libstb_image_resize2.a"
-
-@(private = "file")
-STBIR_RGBA :: 4
-
-@(private = "file", default_calling_convention = "c")
-foreign stbir {
-	stbir_resize_uint8_srgb :: proc(input: [^]u8, input_w, input_h: c.int, input_stride: i64, output: [^]u8, output_w, output_h: c.int, output_stride: i64, layout: c.int) -> [^]u8 ---
-}
 
 THUMB_MAX_LONG :: 4096 // long side cap, for panoramas
 
@@ -53,23 +39,24 @@ preview_from_file :: proc(path: string, long_px, quality: int) -> (Made_Thumb, d
 
 @(private = "file")
 from_file :: proc(path: string, px: int, by_short: bool, quality, limit_px: int) -> (t: Made_Thumb, err: decode.Error, detail: string) {
-	j: decode.Jpeg
+	j: decode.Image
 	j, err, detail = decode.image_open(path, px, limit_px, by_short = by_short)
 	if err != .None do return
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	t.meta = {i32(j.src_w), i32(j.src_h), u8(j.orientation)}
 	t.warning, j.warning = j.warning, ""
 	profile := color.lookup(j.icc)
 	if msg := color.warning(profile.status); msg != "" && t.warning == "" do t.warning = strings.clone(msg)
 
 	full := make([]u8, j.w * j.h * 4)
-	err, detail = decode.jpeg_decode(&j, full)
+	err, detail = decode.image_decode(&j, full)
 	if err != .None {
 		delete(full)
 		delete(t.warning)
 		return {}, err, detail
 	}
 	color.to_srgb(profile, full)
+	if j.alpha do flatten(full)
 	sw, sh := preview_size(j.w, j.h, px)
 	if by_short do sw, sh = thumb_size(j.w, j.h, px)
 	ok: bool
@@ -81,6 +68,21 @@ from_file :: proc(path: string, px: int, by_short: bool, quality, limit_px: int)
 		if raw_data(t.pixels) != raw_data(full) do delete(full)
 	}
 	return
+}
+
+// Stored thumbnails are JPEGs, without alpha, so transparent pixels take the
+// color of the window's background (CLEAR_COLOR in viewer.odin), as they
+// do when drawn without the disk cache.
+@(private = "file")
+MATTE :: 20
+
+@(private = "file")
+flatten :: proc(pixels: []u8) {
+	for i := 0; i + 3 < len(pixels); i += 4 {
+		a := u32(pixels[i + 3])
+		for k in 0 ..< 3 do pixels[i + k] = u8((u32(pixels[i + k]) * a + MATTE * (255 - a) + 127) / 255)
+		pixels[i + 3] = 255
+	}
 }
 
 // `long_px` on the long side, never enlarged.
@@ -105,7 +107,7 @@ shrink :: proc(pixels: []u8, w, h, sw, sh, quality: int, allocator := context.al
 	small = pixels
 	if sw != w || sh != h {
 		small = make([]u8, sw * sh * 4, allocator)
-		if stbir_resize_uint8_srgb(raw_data(pixels), c.int(w), c.int(h), 0, raw_data(small), c.int(sw), c.int(sh), 0, STBIR_RGBA) == nil {
+		if !decode.resize_srgb(pixels, w, h, small, sw, sh) {
 			delete(small, allocator)
 			return nil, nil, false
 		}

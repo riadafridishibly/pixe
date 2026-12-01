@@ -249,16 +249,16 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	}
 	// Camera details for the info drawer, once per image: not for
 	// thumbnails or the full-size decode that may follow.
-	j: decode.Jpeg
+	j: decode.Image
 	limit := gfx.MAX_TEXTURE_PX if l.device != nil else 0
 	if job.data != nil {
 		j, res.err, res.detail = decode.jpeg_open_data(job.data, job.max_px, limit)
-		job.data = nil // the Jpeg has it, even on failure
+		job.data = nil // the Image has it, even on failure
 	} else {
 		j, res.err, res.detail = decode.image_open(job.path, job.max_px, limit, exif = !job.thumb && !res.full)
 	}
 	if res.err != .None do return
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	res.exif, res.has_exif = j.exif, j.has_exif
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
@@ -276,10 +276,10 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 		// let lcms2 only write into `dst`.
 		tmp := make([]u8, j.w * j.h * 4)
 		defer delete(tmp)
-		res.err, res.detail = decode.jpeg_decode(&j, tmp)
+		res.err, res.detail = decode.image_decode(&j, tmp)
 		if res.err == .None do color.convert(profile, tmp, dst)
 	} else {
-		res.err, res.detail = decode.jpeg_decode(&j, dst)
+		res.err, res.detail = decode.image_decode(&j, dst)
 	}
 	pixels_done(l, &res)
 	return
@@ -329,10 +329,10 @@ decode_cached :: proc(l: ^Loader, job: ^Job, path: string, m: cache.Meta, res: ^
 	j, err, detail := decode.jpeg_open(path, 0)
 	delete(detail)
 	if err != .None do return false
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	dst := pixels_create(l, res, j.w, j.h)
 	if dst == nil do return true // out of GPU memory, not a cache problem
-	res.err, res.detail = decode.jpeg_decode(&j, dst)
+	res.err, res.detail = decode.image_decode(&j, dst)
 	pixels_done(l, res)
 	if res.err != .None {
 		delete(res.detail)

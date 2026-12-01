@@ -14,14 +14,14 @@ A fast image viewer with a justified thumbnail grid and a momentum swipe strip, 
 >
 > This is v2, a rewrite. The original Swift and Metal app was never released and is kept on the [`main`](https://github.com/riadafridishibly/pixe/tree/main) branch for reference.
 
-JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a RAW file through its embedded preview. In image mode it is developed from the sensor data when it is shown larger than its preview, which takes a fraction of a second; the preview shows until then. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge, and a `JPEG | RAW` switch in image mode chooses which one you see.
+JPEG and PNG are supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a RAW file through its embedded preview. In image mode it is developed from the sensor data when it is shown larger than its preview, which takes a fraction of a second; the preview shows until then. A RAW file next to a JPEG of the same name shows once, as the JPEG with a RAW badge, and a `JPEG | RAW` switch in image mode chooses which one you see.
 
 ## Install (macOS)
 
 Pixe needs a Mac with Metal (any Mac from the last decade) and [Homebrew](https://brew.sh).
 
 ```bash
-brew install odin sdl3 jpeg-turbo little-cms2 zig cmake nasm
+brew install odin sdl3 jpeg-turbo libpng little-cms2 zig cmake nasm
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, if you don't have it
 git clone https://github.com/riadafridishibly/pixe.git
 cd pixe
@@ -36,7 +36,7 @@ This builds a release binary and copies it to `~/.local/bin/pixe`. To install so
 
 If `~/.local/bin` isn't on your `PATH`, add it to your shell's config, for example `fish_add_path ~/.local/bin` in fish, or `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`.
 
-Rust builds [flashraw](https://github.com/ybouane/flashraw), the RAW decoder, which is linked into the binary; the first build takes about a minute. The binary links SDL3, libjpeg-turbo and lcms2 from Homebrew, so keep those installed. If pixe stops starting after a `brew upgrade`, run `./build.sh install` again.
+Rust builds [flashraw](https://github.com/ybouane/flashraw), the RAW decoder, which is linked into the binary; the first build takes about a minute. The binary links SDL3, libjpeg-turbo, libpng and lcms2 from Homebrew, so keep those installed. If pixe stops starting after a `brew upgrade`, run `./build.sh install` again.
 
 ### Update
 
@@ -57,7 +57,7 @@ The cache lives in `~/Library/Caches/pixe`.
 
 ### Linux and Windows
 
-Not usable yet. On Linux only `--bench-thumbs` works: point `PIXE_PREFIX` at a prefix with SDL3, libjpeg-turbo and lcms2 built into it, and run `$(odin root)/vendor/stb/src/build_stb.sh` once, because the text renderer uses stb_truetype, which Odin ships as source. Windows has not been tried.
+Not usable yet. On Linux only `--bench-thumbs` works: point `PIXE_PREFIX` at a prefix with SDL3, libjpeg-turbo, libpng and lcms2 built into it, and run `$(odin root)/vendor/stb/src/build_stb.sh` once, because the text renderer uses stb_truetype, which Odin ships as source. Windows has not been tried.
 
 ## Usage
 
@@ -83,7 +83,7 @@ In image mode the helper sends a copy of each image sized to your screen, about 
 
 This is early ([#57](https://github.com/riadafridishibly/pixe/issues/57)): zooming in doesn't go past that screen-sized copy, and the info drawer has no camera details for remote images.
 
-The helper is built with zig, and the C libraries it links (libjpeg-turbo, lcms2) with cmake, from source releases `build.sh` downloads once and checks against pinned SHA-256 hashes. nasm gives the x86-64 build its SIMD JPEG decoding. A pixe built without zig can't open remote folders.
+The helper is built with zig, and the C libraries it links (libjpeg-turbo, libpng, zlib, lcms2) with cmake, from source releases `build.sh` downloads once and checks against pinned SHA-256 hashes. nasm gives the x86-64 build its SIMD JPEG decoding. A pixe built without zig can't open remote folders.
 
 ### Options
 
@@ -97,7 +97,7 @@ The helper is built with zig, and the C libraries it links (libjpeg-turbo, lcms2
 | `--full-path` | Start folder paths at the root, not at the opened folder |
 | `--strip-gap=PTS` | Gap between images while swiping (default 20) |
 | `--stats` | Print scan, decode and frame timing to stderr |
-| `--bench-thumbs DIR...` | Decode every JPEG under the folders at thumbnail size and report throughput. No window needed |
+| `--bench-thumbs DIR...` | Decode every image under the folders at thumbnail size and report throughput. No window needed |
 | `--size=N` | Thumbnail size for `--bench-thumbs` (default 512) |
 | `--threads=N` | Worker threads for `--bench-thumbs` (default: cores - 1) |
 
@@ -166,6 +166,7 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 | Windows, input | SDL3 |
 | Rendering | SDL_GPU (Metal now; Vulkan and D3D12 later) |
 | JPEG | libjpeg-turbo, with DCT-scaled decode for thumbnails |
+| PNG | libpng's simplified API. It has no scaled decode, so a PNG larger than needed is decoded at full size and shrunk on the CPU with stb_image_resize2. The ICC profile and EXIF orientation come from our own walk over the chunks. Transparent pixels show the window's background, in thumbnails too |
 | RAW | Our own TIFF walker finds the largest embedded JPEG preview, which libjpeg-turbo decodes. [flashraw](https://github.com/ybouane/flashraw) (Rust, through its C API) develops the sensor data; it is pinned to one commit, with every crate under it locked in `third_party/flashraw/Cargo.lock` |
 | Color | lcms2 reads embedded ICC profiles; the quad shader converts them to sRGB (lcms2 on the CPU for the rare LUT-based ones) |
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
