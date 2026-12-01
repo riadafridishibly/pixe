@@ -4,8 +4,8 @@ import "core:os"
 import "core:strings"
 
 // Picks the decoder from a file's first bytes rather than its name: JPEG,
-// PNG (Apple's CgBI variant on macOS), HEIC, JPEG 2000, or a TIFF-based RAW
-// file, shown through its embedded JPEG preview.
+// PNG (Apple's CgBI variant on macOS), GIF, HEIC, JPEG 2000, or a TIFF-based
+// RAW file, shown through its embedded JPEG preview.
 
 Format :: enum u8 {
 	Unknown,
@@ -15,6 +15,7 @@ Format :: enum u8 {
 	Heif, // ImageIO on macOS
 	Jp2, // ImageIO on macOS
 	Cgbi, // Apple's iOS PNG variant, which libpng rejects; ImageIO on macOS
+	Gif,
 }
 
 // How many of a file's first bytes sniff looks at.
@@ -36,6 +37,7 @@ sniff :: proc(head: []u8) -> Format {
 		if len(head) >= 16 && string(head[12:16]) == "CgBI" do return .Cgbi
 		return .Png
 	}
+	if len(head) >= 6 && (string(head[:6]) == "GIF87a" || string(head[:6]) == "GIF89a") do return .Gif
 	if is_tiff(head) do return .Raw
 	if len(head) >= 12 && string(head[:12]) == JP2_SIGNATURE do return .Jp2
 	if len(head) >= 12 && string(head[4:8]) == "ftyp" {
@@ -66,16 +68,17 @@ fit_size :: proc(src_w, src_h, max_px, limit_px: int, by_short: bool) -> (w, h: 
 // An image with its header read and the output size chosen, ready to decode
 // into a caller-provided buffer (e.g. a mapped GPU transfer buffer).
 Image :: struct {
-	format:       Format, // .Jpeg, .Png, .Heif, .Jp2 or .Cgbi: how it decodes (a RAW file's preview is a JPEG)
+	format:       Format, // .Jpeg, .Png, .Gif, .Heif, .Jp2 or .Cgbi: how it decodes (a RAW file's preview is a JPEG)
 	handle:       rawptr, // turbojpeg
 	png:          ^Png_Image,
 	cg:           rawptr, // CGImage, for ImageIO
+	gif:          ^Gif,
 	data:         []u8, // the file, or the RAW file's preview
 	w, h:         int, // output size: after a JPEG's DCT scaling, or a PNG's shrink
 	src_w, src_h: int,
 	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
 	icc:          []u8, // embedded ICC profile, owned; nil if there is none
-	alpha:        bool, // has transparent pixels
+	alpha:        bool, // has transparent pixels; for a GIF, set by image_decode
 	warning:      string, // owned; a problem that didn't stop the image from opening
 	exif:         Exif, // camera details, when image_open was asked for them
 	has_exif:     bool,
@@ -91,6 +94,8 @@ image_decode :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string) {
 		return jpeg_decode(img, dst)
 	case .Png:
 		return png_decode(img, dst)
+	case .Gif:
+		return gif_decode(img, dst)
 	case .Heif, .Jp2, .Cgbi:
 		return imageio_decode(img, dst)
 	}
@@ -104,6 +109,7 @@ image_close :: proc(img: ^Image) {
 		free(img.png)
 	}
 	if img.cg != nil do imageio_release(img.cg) // before the data it may read
+	gif_destroy(img.gif)
 	delete(img.data)
 	delete(img.icc)
 	delete(img.warning)
@@ -111,7 +117,7 @@ image_close :: proc(img: ^Image) {
 }
 
 // Size and orientation as jpeg_header gives them, for a JPEG, a PNG, a
-// CgBI PNG, a HEIC, a JPEG 2000 or a RAW file's preview.
+// CgBI PNG, a GIF, a HEIC, a JPEG 2000 or a RAW file's preview.
 image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -126,6 +132,10 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 		m, perr := os.read_at(f, buf, 0)
 		if m <= 0 && perr != nil && perr != .EOF do return {}, false, true
 		hdr, ok = png_header(buf[:max(m, 0)])
+	case .Gif:
+		// The logical screen size follows the signature.
+		hdr = {int(head[6]) | int(head[7]) << 8, int(head[8]) | int(head[9]) << 8, 1}
+		ok = hdr.w > 0 && hdr.h > 0
 	case .Raw:
 		p: Raw_Preview
 		p, ok, io_error = raw_preview(f, buf)
@@ -137,8 +147,9 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	return
 }
 
-// Opens a JPEG, a PNG, a CgBI PNG, a HEIC, a JPEG 2000, or a RAW file's
-// embedded preview, sized as jpeg_open or png_open_data does. For a RAW
+// Opens a JPEG, a PNG, a CgBI PNG, a GIF (its first frame), a HEIC, a JPEG
+// 2000, or a RAW file's embedded preview, sized as jpeg_open or png_open_data
+// does. For a RAW
 // file only the preview is read, with the RAW's orientation. With `exif`,
 // also reads the file's camera details into img.exif: from the file already
 // in memory, or from the RAW's IFDs.
@@ -151,7 +162,7 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 	if n < len(head) && rerr != nil && rerr != .EOF do return {}, .Read, strings.clone(os.error_string(rerr))
 	if n <= 0 do return {}, .Empty, ""
 	switch format := sniff(head[:n]); format {
-	case .Jpeg, .Png, .Heif, .Jp2, .Cgbi:
+	case .Jpeg, .Png, .Gif, .Heif, .Jp2, .Cgbi:
 		data, derr := os.read_entire_file(f, context.allocator)
 		if derr != nil do return {}, .Read, strings.clone(os.error_string(derr))
 		#partial switch format {
@@ -160,6 +171,8 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 			if err == .None && exif do img.exif, img.has_exif = jpeg_exif(img.data)
 		case .Png:
 			img, err, detail = png_open_data(data, max_px, limit_px, by_short, exif)
+		case .Gif:
+			img, err, detail = gif_open_data(data, max_px, limit_px, by_short)
 		case:
 			img, err, detail = imageio_open_data(data, format, max_px, limit_px, by_short)
 		}

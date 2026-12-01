@@ -146,6 +146,7 @@ Viewer :: struct {
 	click_mode:    Mode, // the mode the last odd left click of a fast run was in
 	watchdog:      Watchdog,
 	chrome:        Chrome,
+	player:        ^Gif_Player, // the GIF playing: the current image, or the grid tile under the pointer
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
@@ -241,6 +242,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	v.loader.cache = v.cache
 	defer {
+		gif_player_stop(&v) // a decode task still running frees it in loader_destroy
 		loader_destroy(&v.loader)
 		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
 		for _, &s in v.slots do slot_destroy(&v, &s)
@@ -270,7 +272,8 @@ run_viewer :: proc(opts: Options) -> bool {
 			// event; a plain wait on macOS sleeps through the signal. While
 			// scanning, it also paces the progress screen, even when the
 			// window is minimized and presenting doesn't block.
-			if SDL.WaitEventTimeout(&ev, SCAN_POLL_MS if v.scanning else 250) do running = handle_event(&v, ev, shim)
+			// Until the next GIF frame is due, at most.
+			if SDL.WaitEventTimeout(&ev, gif_player_wait_ms(&v, SCAN_POLL_MS if v.scanning else 250)) do running = handle_event(&v, ev, shim)
 			last = time.tick_now()
 		}
 		watchdog_mark(wd, .Events)
@@ -288,6 +291,8 @@ run_viewer :: proc(opts: Options) -> bool {
 		watchdog_mark(wd, .Results)
 		process_results(&v)
 		apply_headers(&v)
+		gif_player_sync(&v)
+		gif_player_step(&v)
 		watchdog_mark(wd, .Animate)
 
 		now := time.tick_now()
@@ -1101,6 +1106,7 @@ draw_image :: proc(v: ^Viewer, d: Draw) {
 	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
 	tex, _, xf := slot_texture(s)
+	if t, playing := gif_player_texture(v, id_at(v, d.pos)); playing do tex = t
 	gfx.draw_quad(&v.r, tex, rect, d.opacity, uv, xf)
 }
 

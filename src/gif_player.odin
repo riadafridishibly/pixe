@@ -1,0 +1,253 @@
+package main
+
+import "core:os"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "decode"
+import "gfx"
+import "library"
+import SDL "vendor:sdl3"
+
+// Plays an animated GIF: the current image in image mode, or the tile under
+// the pointer in the grid. The slot or thumbnail keeps showing the first
+// frame; the player draws over it with its own texture at the GIF's size,
+// which mipmaps shrink for a tile. Frames are decoded one ahead, as tasks on the
+// loader's pool: each composites the next frame onto the player's canvas and
+// stages only the area that changed. The main thread copies that into the
+// texture when the frame is due, and the main loop's wait ends then rather
+// than redrawing every display refresh.
+
+// Delays of 0 or 10 ms show for 100 ms, as browsers do: many GIFs rely on it.
+GIF_MIN_DELAY_CS :: 2
+GIF_DEFAULT_DELAY_CS :: 10
+// A frame this late (the window was hidden, a long stall) starts the timing
+// over instead of catching up in a burst.
+GIF_RESYNC :: 250 * time.Millisecond
+
+Gif_Player :: struct {
+	// Main thread.
+	id:        int, // entry id
+	tex:       gfx.Texture, // nil until the first frame arrives
+	due:       time.Tick, // when the staged frame shows; zero: as soon as it arrives
+	device:    ^SDL.GPUDevice,
+	wake_type: u32,
+
+	// Shared: the task sets these and clears `busy`; the main thread reads
+	// them only once `busy` is false.
+	mutex:     sync.Mutex,
+	busy:      bool, // a decode task holds the player
+	quit:      bool, // the main thread let go of it: the task frees it
+	ready:     bool, // `frame` and `staging` hold the next frame
+	done:      bool, // nothing more to play: one frame, or unreadable
+	frame:     decode.Gif_Frame,
+	staging:   gfx.Staging, // the frame's dirty area; empty when it is
+
+	// The task's.
+	path:      string, // owned
+	data:      []u8,
+	gif:       ^decode.Gif,
+	canvas:    []u8,
+}
+
+// Plays what target picks when it is a GIF on this machine. It starts once
+// the strip or grid is at rest and the first frame is shown, so images
+// passed on the way aren't read, and keeps playing while they move until
+// the target changes. Opening the hovered tile keeps it playing.
+gif_player_sync :: proc(v: ^Viewer) {
+	id, at_rest := target(v)
+	if v.player != nil && v.player.id == id do return
+	gif_player_stop(v)
+	if id < 0 || !at_rest do return
+	if v.mode == .Image {
+		if s, ok := v.slots[id]; !ok || s.tex.handle == nil do return
+	} else {
+		if t, ok := v.grid.thumbs[id]; !ok || t.tex.handle == nil do return
+	}
+	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines
+	path := path_of(v, id)
+	if !library.is_gif(path) {
+		delete(path)
+		return
+	}
+	p := new(Gif_Player)
+	p^ = {id = id, device = v.r.device, wake_type = v.loader.wake_type, path = path}
+	v.player = p
+}
+
+// The entry to play: the current image, or the photo tile under the pointer.
+// at_rest: the strip or grid isn't moving, so it may start.
+@(private = "file")
+target :: proc(v: ^Viewer) -> (id: int, at_rest: bool) {
+	if v.n == 0 do return -1, false
+	switch v.mode {
+	case .Image:
+		return id_at(v, v.cur), v.state == .Idle
+	case .Grid:
+		g := &v.grid
+		// Folder tiles show a cover; they don't play.
+		if v.scanning || g.hover < 0 || g.hover >= cell_count(v) || cell_pos(v, g.hover) < 0 do return -1, false
+		return cell_id(v, g.hover), !(g.animating || g.coasting || g.tracking)
+	}
+	return -1, false
+}
+
+gif_player_stop :: proc(v: ^Viewer) {
+	p := v.player
+	if p == nil do return
+	v.player = nil
+	if p.tex.handle != nil do v.dirty = true // back to the slot's texture
+	gfx.texture_destroy(&v.r, &p.tex)
+	sync.lock(&p.mutex)
+	if p.busy {
+		p.quit = true
+		sync.unlock(&p.mutex)
+		return
+	}
+	sync.unlock(&p.mutex)
+	player_free(p)
+}
+
+// Shows the staged frame once it is due, and asks for the next one. Before
+// rendering, as the upload is its own copy pass.
+gif_player_step :: proc(v: ^Viewer) {
+	p := v.player
+	if p == nil || player_busy(p) || p.done do return
+	if !p.ready {
+		player_decode(v, p) // the first frame
+		return
+	}
+	if window_hidden(v) do return
+	now := time.tick_now()
+	if p.due != {} && time.tick_diff(p.due, now) < 0 do return
+
+	if p.tex.handle == nil {
+		ok: bool
+		p.tex, ok = gfx.texture_create(&v.r, p.gif.w, p.gif.h, mips = true)
+		if !ok {
+			p.done = true
+			gfx.staging_release(p.device, &p.staging)
+			return
+		}
+	}
+	if p.staging.buf != nil do gfx.texture_update(&v.r, p.tex, &p.staging, p.frame.dirty.x, p.frame.dirty.y)
+	p.ready = false
+	v.dirty = true
+
+	// The next one is due this frame's delay after this one was, unless
+	// this one is late.
+	cs := p.frame.delay_cs if p.frame.delay_cs >= GIF_MIN_DELAY_CS else GIF_DEFAULT_DELAY_CS
+	base := p.due
+	if base == {} || time.tick_diff(base, now) > GIF_RESYNC do base = now
+	p.due = time.tick_add(base, time.Duration(cs) * 10 * time.Millisecond)
+	player_decode(v, p)
+}
+
+// The texture to draw for entry `id` instead of its slot's, if the player
+// has one.
+gif_player_texture :: proc(v: ^Viewer, id: int) -> (gfx.Texture, bool) {
+	p := v.player
+	if p == nil || p.id != id || p.tex.handle == nil do return {}, false
+	return p.tex, true
+}
+
+// How long the main loop may wait for events before the next frame is due;
+// `limit` when nothing is due sooner.
+gif_player_wait_ms :: proc(v: ^Viewer, limit: i32) -> i32 {
+	p := v.player
+	if p == nil || player_busy(p) || !p.ready || p.done || window_hidden(v) do return limit
+	if p.due == {} do return 0
+	ms := time.duration_milliseconds(time.tick_diff(time.tick_now(), p.due))
+	return clamp(i32(ms + 1), 0, limit)
+}
+
+@(private = "file")
+window_hidden :: proc(v: ^Viewer) -> bool {
+	return SDL.GetWindowFlags(v.window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} != {}
+}
+
+@(private = "file")
+player_busy :: proc(p: ^Gif_Player) -> bool {
+	sync.guard(&p.mutex)
+	return p.busy
+}
+
+@(private = "file")
+player_decode :: proc(v: ^Viewer, p: ^Gif_Player) {
+	sync.lock(&p.mutex)
+	p.busy = true
+	sync.unlock(&p.mutex)
+	thread.pool_add_task(&v.loader.pool, context.allocator, decode_task, p)
+}
+
+// Decodes the next frame and stages its dirty area: the first time, opens
+// the file and gives up if it holds one frame. Runs on the loader's pool.
+@(private = "file")
+decode_task :: proc(task: thread.Task) {
+	p := (^Gif_Player)(task.data)
+	done := false
+	f: decode.Gif_Frame
+	staging: gfx.Staging
+	if !quitting(p) {
+		f, staging, done = next_frame(p)
+	}
+	sync.lock(&p.mutex)
+	p.frame, p.staging = f, staging
+	p.ready, p.done = !done, done
+	p.busy = false
+	quit := p.quit
+	sync.unlock(&p.mutex)
+	if quit {
+		player_free(p)
+		return
+	}
+	ev: SDL.Event
+	ev.type = SDL.EventType(p.wake_type)
+	_ = SDL.PushEvent(&ev)
+}
+
+@(private = "file")
+quitting :: proc(p: ^Gif_Player) -> bool {
+	sync.guard(&p.mutex)
+	return p.quit
+}
+
+@(private = "file")
+next_frame :: proc(p: ^Gif_Player) -> (f: decode.Gif_Frame, s: gfx.Staging, done: bool) {
+	if p.gif == nil {
+		err: os.Error
+		p.data, err = os.read_entire_file(p.path, context.allocator)
+		if err != nil do return {}, {}, true
+		ok: bool
+		p.gif, ok = decode.gif_open(p.data)
+		if !ok || !decode.gif_animated(p.gif) do return {}, {}, true
+		if max(p.gif.w, p.gif.h) > gfx.MAX_TEXTURE_PX || p.gif.w * p.gif.h > decode.MAX_PIXELS do return {}, {}, true
+		p.canvas = make([]u8, p.gif.w * p.gif.h * 4)
+	}
+	ok: bool
+	f, ok = decode.gif_next(p.gif, p.canvas)
+	if !ok && p.gif.frame > 1 {
+		decode.gif_rewind(p.gif)
+		f, ok = decode.gif_next(p.gif, p.canvas)
+	}
+	if !ok do return {}, {}, true
+	r := f.dirty
+	if r.w == 0 || r.h == 0 do return f, {}, false
+	mapped: []u8
+	s, mapped, ok = gfx.staging_create(p.device, r.w, r.h)
+	if !ok do return {}, {}, true
+	w := p.gif.w
+	for y in 0 ..< r.h do copy(mapped[y * r.w * 4:][:r.w * 4], p.canvas[((r.y + y) * w + r.x) * 4:][:r.w * 4])
+	gfx.staging_unmap(p.device, s)
+	return f, s, false
+}
+
+@(private = "file")
+player_free :: proc(p: ^Gif_Player) {
+	gfx.staging_release(p.device, &p.staging)
+	decode.gif_destroy(p.gif)
+	delete(p.canvas)
+	delete(p.data)
+	delete(p.path)
+	free(p)
+}

@@ -6,7 +6,11 @@ import "core:slice"
 import "core:strings"
 
 is_supported :: proc(name: string) -> bool {
-	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png") || is_imageio(name)
+	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png") || is_gif(name) || is_imageio(name)
+}
+
+is_gif :: proc(name: string) -> bool {
+	return strings.equal_fold(filepath.ext(name), ".gif")
 }
 
 // HEIC and JPEG 2000 decode through ImageIO, so only macOS lists them for
