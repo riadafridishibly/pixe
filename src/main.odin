@@ -13,7 +13,7 @@ USAGE :: `usage: pixe [options] <dir | image.jpg | images... | [user@]host:dir>
        pixe --bench-thumbs [--size=512] [--threads=N] <dir...>
 
 Folders are scanned recursively; hidden files and folders are skipped unless
---hidden is given.
+--hidden is given. "._" files from macOS are always skipped.
 host:dir lists a folder on another machine over ssh (Linux hosts). Images are
 shown at screen size: zooming in doesn't go past that yet.
 

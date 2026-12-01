@@ -90,7 +90,7 @@ The helper is built with zig, and the C libraries it links (libjpeg-turbo, libpn
 | Flag | Description |
 |---|---|
 | `--no-recursive` | Read only the top level of each folder |
-| `--hidden` | Also scan files and folders whose names start with `.` |
+| `--hidden` | Also scan files and folders whose names start with `.` (`._` files from macOS are always skipped) |
 | `-j N` | Threads that scan folders (default: one per core, up to 16) |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |
