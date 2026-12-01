@@ -1,5 +1,6 @@
 package library
 
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -21,9 +22,9 @@ Scanner :: struct {
 	skip_name:   string, // that file's name, so the sibling scan doesn't add it twice
 	// Arguments may overlap. A folder argument inside another is left out of
 	// the outer walk, and an image argument the walk lists is left out.
-	arg_dirs:    map[string]struct{}, // real paths of the folder arguments
+	args:        Arg_Node, // the root folder
+	args_arena:  virtual.Arena, // the nodes, their maps and keys, and image_args paths
 	image_args:  [dynamic]Image_Arg, // added once the walk is over
-	listed:      map[string]bool, // real path of each image argument -> the walk listed it
 
 	mutex:       sync.Mutex,
 	cond:        sync.Cond,
@@ -49,11 +50,22 @@ Scanner :: struct {
 @(private)
 Dir_Job :: struct {
 	path:       string, // owned
-	real:       string, // owned; "" if unknown
 	recursive:  bool,
 	dir_id:     int, // already in the list, or -1 to add it on the first image
 	skip_start: bool,
 	found:      bool, // reached by the walk, not given as an argument
+	node:       ^Arg_Node, // this folder's, or nil if no argument is in it
+}
+
+// The arguments as a tree of real paths, one node per folder, so the walk
+// can tell which of a folder's subfolders and images were given too. It is
+// built before the walk and only read during it; a job whose folder has no
+// argument in it carries nil and does no work for it.
+@(private)
+Arg_Node :: struct {
+	children: map[string]^Arg_Node, // by name
+	images:   map[string]int, // image arguments by name -> index in image_args
+	arg:      bool, // a folder argument
 }
 
 // An image found in a folder; the names are in the temp allocator.
@@ -66,7 +78,9 @@ Found :: struct {
 
 @(private)
 Image_Arg :: struct {
-	path, real: string, // owned; real is "" if unknown
+	path:   string,
+	dir:    ^Arg_Node, // its folder's; one outside the tree if the folder can't be resolved
+	listed: bool, // atomic; the walk listed it
 }
 
 @(private)
@@ -102,41 +116,57 @@ scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 4) {
 		id := list_add_dir(&s.list, clean_dir(dir))
 		s.start_id = list_add(&s.list, id, name, stat_file(args[0]))
 		s.skip_name = s.list.entries[s.start_id].name
-		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), "", false, int(id), true, false})
+		append(&s.queue, Dir_Job{strings.clone(s.list.dirs[id]), false, int(id), true, false, nil})
 	} else {
-		real_dirs := make(map[string]string, allocator = context.temp_allocator) // image folder as given -> real
+		_ = virtual.arena_init_growing(&s.args_arena)
+		arena := virtual.arena_allocator(&s.args_arena)
+		image_dirs := make(map[string]^Arg_Node, allocator = context.temp_allocator) // image folder as given
 		for arg in args {
 			if os.is_directory(arg) {
-				real := real_path(arg)
-				if real != "" {
-					if real in s.arg_dirs {
-						delete(real) // the same folder again
-						continue
-					}
-					s.arg_dirs[strings.clone(real)] = {}
+				node := arg_node(s, real_path(arg, context.temp_allocator))
+				if node != nil {
+					if node.arg do continue // the same folder again
+					node.arg = true
 				}
-				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), real, recursive, -1, false, false})
+				append(&s.queue, Dir_Job{strings.clone(clean_dir(arg)), recursive, -1, false, false, node})
 			} else if is_supported(arg) {
 				dir, name := filepath.split(arg)
 				dir = clean_dir(dir)
-				real_dir, ok := real_dirs[dir]
+				node, ok := image_dirs[dir]
 				if !ok {
-					real_dir = real_path(dir, context.temp_allocator)
-					real_dirs[dir] = real_dir
+					node = arg_node(s, real_path(dir, context.temp_allocator))
+					if node == nil do node = new(Arg_Node, arena) // the walk won't reach it
+					if node.images == nil do node.images = make(map[string]int, arena)
+					image_dirs[dir] = node
 				}
-				real := join(real_dir, name) if real_dir != "" else ""
-				if real != "" {
-					if real in s.listed {
-						delete(real) // the same image again
-						continue
-					}
-					s.listed[real] = false
-				}
-				append(&s.image_args, Image_Arg{strings.clone(arg), real})
+				if name in node.images do continue // the same image again
+				path := strings.clone(arg, arena)
+				node.images[filepath.base(path)] = len(s.image_args)
+				append(&s.image_args, Image_Arg{path = path, dir = node})
 			}
 		}
 	}
 	s.coordinator = thread.create_and_start_with_poly_data(s, coordinate)
+}
+
+// The node for a real path, added with the ones above it if need be; nil for "".
+@(private = "file")
+arg_node :: proc(s: ^Scanner, real: string) -> ^Arg_Node {
+	if real == "" do return nil
+	arena := virtual.arena_allocator(&s.args_arena)
+	node := &s.args
+	rest := real
+	for part in strings.split_iterator(&rest, filepath.SEPARATOR_STRING) {
+		if part == "" do continue
+		child := node.children[part]
+		if child == nil {
+			if node.children == nil do node.children = make(map[string]^Arg_Node, arena)
+			child = new(Arg_Node, arena)
+			node.children[strings.clone(part, arena)] = child
+		}
+		node = child
+	}
+	return node
 }
 
 // Adds the image arguments the walk didn't list. They are grouped by folder
@@ -147,17 +177,14 @@ add_image_args :: proc(s: ^Scanner) {
 		dir:   string, // as given by the first argument in it
 		names: [dynamic]Found,
 	}
-	groups := make(map[string]Group, allocator = context.temp_allocator) // by real folder
+	groups := make(map[^Arg_Node]Group, allocator = context.temp_allocator) // by real folder
 	for a in s.image_args {
-		if s.listed[a.real] do continue
+		if a.listed do continue // the workers are done
 		dir, name := filepath.split(a.path)
-		dir = clean_dir(dir)
-		real_dir, _ := filepath.split(a.real)
-		key := clean_dir(real_dir) if a.real != "" else dir
-		g, found := &groups[key]
+		g, found := &groups[a.dir]
 		if !found {
-			groups[key] = {dir, make([dynamic]Found, context.temp_allocator)}
-			g = &groups[key]
+			groups[a.dir] = {clean_dir(dir), make([dynamic]Found, context.temp_allocator)}
+			g = &groups[a.dir]
 		}
 		append(&g.names, Found{name = name, stat = stat_file(a.path)})
 	}
@@ -197,19 +224,10 @@ scan_destroy :: proc(s: ^Scanner) {
 		thread.join(s.coordinator)
 		thread.destroy(s.coordinator)
 	}
-	for j in s.queue {
-		delete(j.path)
-		delete(j.real)
-	}
+	for j in s.queue do delete(j.path)
 	delete(s.queue)
-	for d in s.arg_dirs do delete(d)
-	delete(s.arg_dirs)
-	for a in s.image_args {
-		delete(a.path)
-		delete(a.real) // also the key in listed
-	}
+	virtual.arena_destroy(&s.args_arena)
 	delete(s.image_args)
-	delete(s.listed)
 	delete(s.current)
 	list_destroy(&s.list)
 }
@@ -347,8 +365,10 @@ coordinate :: proc(s: ^Scanner) {
 work :: proc(s: ^Scanner) {
 	names: [dynamic]Found
 	subdirs: [dynamic]string
+	jobs: [dynamic]Dir_Job
 	defer delete(names)
 	defer delete(subdirs)
+	defer delete(jobs)
 	for {
 		sync.mutex_lock(&s.mutex)
 		for len(s.queue) == 0 && s.active > 0 && !sync.atomic_load(&s.cancel) {
@@ -367,28 +387,32 @@ work :: proc(s: ^Scanner) {
 
 		clear(&names)
 		clear(&subdirs)
+		clear(&jobs)
 		files, ok := read_dir(s, job, &names, &subdirs)
 		start_twin := pair_twins(&names, s.skip_name if job.skip_start else "")
+		for sd in subdirs {
+			child: ^Arg_Node
+			if job.node != nil && len(job.node.children) > 0 {
+				child = job.node.children[filepath.base(sd)]
+				if child != nil && child.arg {
+					delete(sd) // walked as an argument of its own
+					continue
+				}
+			}
+			append(&jobs, Dir_Job{sd, true, -1, false, true, child})
+		}
+		if job.node != nil && len(job.node.images) > 0 {
+			for n in names {
+				mark_listed(s, job.node, n.name)
+				if n.twin != "" do mark_listed(s, job.node, n.twin)
+			}
+		}
 
 		sync.mutex_lock(&s.mutex)
 		s.dirs_read += 1
 		s.files += files
 		if !ok do s.errors += 1
-		for sd in subdirs {
-			real := join(job.real, filepath.base(sd)) if job.real != "" else ""
-			if real in s.arg_dirs {
-				// Walked as an argument of its own.
-				delete(sd)
-				delete(real)
-				continue
-			}
-			append(&s.queue, Dir_Job{sd, real, true, -1, false, true})
-		}
-		if job.real != "" && len(s.listed) > 0 {
-			for n in names do for name in ([]string{n.name, n.twin}) {
-				if listed, found := &s.listed[join(job.real, name, context.temp_allocator)]; found do listed^ = true
-			}
-		}
+		append(&s.queue, ..jobs[:])
 		if len(names) > 0 {
 			dir := u32(job.dir_id) if job.dir_id >= 0 else list_add_dir(&s.list, job.path)
 			for n in names do list_add(&s.list, dir, n.name, n.stat, n.twin)
@@ -403,7 +427,11 @@ work :: proc(s: ^Scanner) {
 		sync.mutex_unlock(&s.mutex)
 
 		delete(job.path)
-		delete(job.real)
 		free_all(context.temp_allocator)
 	}
+}
+
+@(private = "file")
+mark_listed :: proc(s: ^Scanner, dir: ^Arg_Node, name: string) {
+	if i, ok := dir.images[name]; ok do sync.atomic_store(&s.image_args[i].listed, true)
 }
