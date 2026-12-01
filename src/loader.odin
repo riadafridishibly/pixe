@@ -169,8 +169,13 @@ loader_post :: proc(l: ^Loader, res: Decode_Result) {
 	}
 }
 
-// Moves finished results into `out`. The caller owns their pixels.
+// Moves finished results into `out`. The caller owns their pixels. Also
+// empties the pool's list of finished tasks, which it keeps until they are
+// popped: one per image decoded, and one per GIF frame played.
 loader_drain :: proc(l: ^Loader, out: ^[dynamic]Decode_Result) {
+	for {
+		if _, ok := thread.pool_pop_done(&l.pool); !ok do break
+	}
 	sync.guard(&l.mutex)
 	append(out, ..l.done[:])
 	clear(&l.done)

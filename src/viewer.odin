@@ -146,7 +146,7 @@ Viewer :: struct {
 	click_mode:    Mode, // the mode the last odd left click of a fast run was in
 	watchdog:      Watchdog,
 	chrome:        Chrome,
-	player:        ^Gif_Player, // the current image's animation, if it is a GIF
+	player:        ^Gif_Player, // the GIF playing: the current image, or the grid tile under the pointer
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
