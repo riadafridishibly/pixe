@@ -79,6 +79,7 @@ The window opens right away and shows progress while folders are read. Folders a
 | Flag | Description |
 |---|---|
 | `--no-recursive` | Read only the top level of each folder |
+| `-j N` | Threads that scan folders (default: one per core, up to 16) |
 | `--thumb-size=PTS` | Thumbnail row height (default 200) |
 | `--folders` | Group thumbnails by folder, with a header for each |
 | `--folder-view` | Start in the folder view (`b` in the grid) |

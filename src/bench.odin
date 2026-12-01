@@ -12,7 +12,7 @@ import "library"
 // Needs no window or GPU, so it runs over SSH on the Linux box too.
 run_bench :: proc(opts: Options) -> bool {
 	scan: library.Scanner
-	library.scan_start(&scan, opts.inputs[:], !opts.no_recursive)
+	library.scan_start(&scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads)
 	defer library.scan_destroy(&scan)
 	library.scan_wait(&scan)
 	list := &scan.list
