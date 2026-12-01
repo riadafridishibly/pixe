@@ -57,7 +57,7 @@ error_message :: proc(e: Error) -> string {
 	case .Empty:
 		return "The file is empty"
 	case .Header:
-		return "Not a JPEG or RAW file, or its header is damaged"
+		return "Not a JPEG, PNG or RAW file, or its header is damaged"
 	case .Decode:
 		return "The image data is damaged"
 	case .Too_Large:
@@ -70,20 +70,6 @@ error_message :: proc(e: Error) -> string {
 	return ""
 }
 
-// A JPEG with its header parsed and the output size chosen, ready to decode
-// into a caller-provided buffer (e.g. a mapped GPU transfer buffer).
-Jpeg :: struct {
-	handle:       rawptr,
-	data:         []u8,
-	w, h:         int, // output size after DCT scaling
-	src_w, src_h: int,
-	orientation:  int, // EXIF, 1-8; w, h and src_w, src_h are as stored, before it
-	icc:          []u8, // embedded ICC profile, owned; nil if there is none
-	warning:      string, // owned; a problem that didn't stop the image from opening
-	exif:         Exif, // camera details, when image_open was asked for them
-	has_exif:     bool,
-}
-
 // Picks the smallest DCT scale (1/8, 1/4, 1/2) whose longer side (or shorter
 // side, with `by_short`) is still at least `max_px`; `max_px` = 0 keeps full
 // size. The output is then scaled
@@ -91,15 +77,15 @@ Jpeg :: struct {
 // limit), e.g. the GPU's largest texture. It is not resampled beyond that;
 // the GPU does the rest. On failure, `detail` holds the OS or libjpeg
 // message (allocated, may be empty).
-jpeg_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false) -> (j: Jpeg, err: Error, detail: string) {
+jpeg_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false) -> (j: Image, err: Error, detail: string) {
 	data, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil do return {}, .Read, strings.clone(os.error_string(rerr))
 	return jpeg_open_data(data, max_px, limit_px, by_short)
 }
 
-// The same for JPEG bytes already in memory, which the Jpeg takes over
+// The same for JPEG bytes already in memory, which the Image takes over
 // (context.allocator).
-jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false) -> (j: Jpeg, err: Error, detail: string) {
+jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false) -> (j: Image, err: Error, detail: string) {
 	if len(data) == 0 {
 		delete(data)
 		return {}, .Empty, ""
@@ -110,7 +96,7 @@ jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false
 		delete(data)
 		return {}, .Decode, ""
 	}
-	j = Jpeg{handle = h, data = data}
+	j = Image{format = .Jpeg, handle = h, data = data}
 	if tj3DecompressHeader(h, raw_data(data), c.size_t(len(data))) != 0 {
 		// It also fails on libjpeg warnings, such as stray bytes before a
 		// marker or a damaged set of ICC markers (no profile is extracted
@@ -121,7 +107,7 @@ jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false
 		// new handle starts at -1), so check that too.
 		if tj3GetErrorCode(h) != TJERR_WARNING || tj3Get(h, TJPARAM_JPEGWIDTH) < 1 {
 			detail = strings.clone_from_cstring(tj3GetErrorStr(h))
-			jpeg_close(&j)
+			image_close(&j)
 			return {}, .Header, detail
 		}
 		j.warning = strings.clone_from_cstring(tj3GetErrorStr(h))
@@ -129,7 +115,7 @@ jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false
 	j.src_w, j.src_h = int(tj3Get(h, TJPARAM_JPEGWIDTH)), int(tj3Get(h, TJPARAM_JPEGHEIGHT))
 	if j.src_w <= 0 || j.src_h <= 0 {
 		// A start-of-image marker with no frame header after it.
-		jpeg_close(&j)
+		image_close(&j)
 		return {}, .Header, strings.clone("No image size in the header")
 	}
 
@@ -147,7 +133,7 @@ jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false
 	if limit_px > 0 {
 		for denom < 8 && scaled(max(j.src_w, j.src_h), denom) > limit_px do denom *= 2
 		if scaled(max(j.src_w, j.src_h), denom) > limit_px {
-			jpeg_close(&j)
+			image_close(&j)
 			return {}, .Too_Large, ""
 		}
 	}
@@ -158,24 +144,14 @@ jpeg_open_data :: proc(data: []u8, max_px: int, limit_px := 0, by_short := false
 	return j, .None, ""
 }
 
-// Decodes RGBA8 into `dst`, which must hold at least w*h*4 bytes. `detail`
-// is as for jpeg_open.
-jpeg_decode :: proc(j: ^Jpeg, dst: []u8) -> (err: Error, detail: string) {
-	assert(len(dst) >= j.w * j.h * 4)
+@(private)
+jpeg_decode :: proc(j: ^Image, dst: []u8) -> (err: Error, detail: string) {
 	// Warnings (e.g. truncated files) still produce a usable image.
 	if tj3Decompress8(j.handle, raw_data(j.data), c.size_t(len(j.data)), raw_data(dst), c.int(j.w * 4), TJPF_RGBA) != 0 &&
 	   tj3GetErrorCode(j.handle) != TJERR_WARNING {
 		return .Decode, strings.clone_from_cstring(tj3GetErrorStr(j.handle))
 	}
 	return .None, ""
-}
-
-jpeg_close :: proc(j: ^Jpeg) {
-	if j.handle != nil do tj3Destroy(j.handle)
-	delete(j.data)
-	delete(j.icc)
-	delete(j.warning)
-	j^ = {}
 }
 
 // Compresses RGBA8 pixels (alpha is dropped) at `quality` (1-100) with 4:2:0

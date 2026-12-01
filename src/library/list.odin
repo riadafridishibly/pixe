@@ -6,12 +6,12 @@ import "core:slice"
 import "core:strings"
 
 is_supported :: proc(name: string) -> bool {
-	return is_jpeg(name) || is_raw(name)
+	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png")
 }
 
 is_jpeg :: proc(name: string) -> bool {
 	ext := filepath.ext(name)
-	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg")
+	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg") || strings.equal_fold(ext, ".jpe")
 }
 
 // TIFF-based RAW formats whose embedded JPEG previews decode/raw.odin finds.

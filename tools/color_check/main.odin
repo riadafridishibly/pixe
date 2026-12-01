@@ -104,15 +104,15 @@ base :: proc(path: string) -> string {
 }
 
 decoded :: proc(path: string) -> (px: []u8, w, h: int, ok: bool) {
-	j, err, detail := decode.jpeg_open(path, 0)
+	j, err, detail := decode.image_open(path, 0)
 	delete(detail)
 	if err != .None {
 		fmt.eprintfln("%s: %s", path, decode.error_message(err))
 		return
 	}
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	px = make([]u8, j.w * j.h * 4)
-	derr, ddetail := decode.jpeg_decode(&j, px)
+	derr, ddetail := decode.image_decode(&j, px)
 	delete(ddetail)
 	if derr != .None {
 		delete(px)
@@ -153,13 +153,13 @@ vs_lcms2 :: proc(path: string, icc: []u8, px: []u8) -> (worst: int, mean: f64) {
 
 // RGBA8 as the swapchain would receive it, and a copy of the file's profile.
 render :: proc(r: ^gfx.Renderer, path: string) -> (px: []u8, w, h: int, status: color.Status, icc: []u8, ok: bool) {
-	j, err, detail := decode.jpeg_open(path, 0)
+	j, err, detail := decode.image_open(path, 0)
 	delete(detail)
 	if err != .None {
 		fmt.eprintfln("%s: %s", path, decode.error_message(err))
 		return
 	}
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	w, h = j.w, j.h
 	profile := color.lookup(j.icc)
 	status = profile.status
@@ -175,10 +175,10 @@ render :: proc(r: ^gfx.Renderer, path: string) -> (px: []u8, w, h: int, status: 
 	if status == .Cpu {
 		tmp := make([]u8, len(mapped))
 		defer delete(tmp)
-		derr, ddetail = decode.jpeg_decode(&j, tmp)
+		derr, ddetail = decode.image_decode(&j, tmp)
 		if derr == .None do color.convert(profile, tmp, mapped)
 	} else {
-		derr, ddetail = decode.jpeg_decode(&j, mapped)
+		derr, ddetail = decode.image_decode(&j, mapped)
 	}
 	delete(ddetail)
 	gfx.staging_unmap(r.device, s)

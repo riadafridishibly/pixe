@@ -8,9 +8,9 @@
 #   ./build.sh install [DIR]  release build, then copy it to DIR (default ~/.local/bin)
 #   ./build.sh uninstall [DIR]
 #
-# Needs odin, SDL3, libjpeg-turbo and lcms2, Rust for flashraw, and zig for
+# Needs odin, SDL3, libjpeg-turbo, libpng and lcms2, Rust for flashraw, and zig for
 # remote folders (optional). On macOS:
-#   brew install odin sdl3 jpeg-turbo little-cms2 zig
+#   brew install odin sdl3 jpeg-turbo libpng little-cms2 zig
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Set PIXE_PREFIX to use libraries from another prefix (e.g. a local build on Linux).
 set -euo pipefail

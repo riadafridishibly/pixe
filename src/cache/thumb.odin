@@ -53,23 +53,24 @@ preview_from_file :: proc(path: string, long_px, quality: int) -> (Made_Thumb, d
 
 @(private = "file")
 from_file :: proc(path: string, px: int, by_short: bool, quality, limit_px: int) -> (t: Made_Thumb, err: decode.Error, detail: string) {
-	j: decode.Jpeg
+	j: decode.Image
 	j, err, detail = decode.image_open(path, px, limit_px, by_short = by_short)
 	if err != .None do return
-	defer decode.jpeg_close(&j)
+	defer decode.image_close(&j)
 	t.meta = {i32(j.src_w), i32(j.src_h), u8(j.orientation)}
 	t.warning, j.warning = j.warning, ""
 	profile := color.lookup(j.icc)
 	if msg := color.warning(profile.status); msg != "" && t.warning == "" do t.warning = strings.clone(msg)
 
 	full := make([]u8, j.w * j.h * 4)
-	err, detail = decode.jpeg_decode(&j, full)
+	err, detail = decode.image_decode(&j, full)
 	if err != .None {
 		delete(full)
 		delete(t.warning)
 		return {}, err, detail
 	}
 	color.to_srgb(profile, full)
+	if j.alpha do flatten(full)
 	sw, sh := preview_size(j.w, j.h, px)
 	if by_short do sw, sh = thumb_size(j.w, j.h, px)
 	ok: bool
@@ -81,6 +82,21 @@ from_file :: proc(path: string, px: int, by_short: bool, quality, limit_px: int)
 		if raw_data(t.pixels) != raw_data(full) do delete(full)
 	}
 	return
+}
+
+// Stored thumbnails are JPEGs, without alpha, so transparent pixels take the
+// color of the window's background (CLEAR_COLOR in viewer.odin), as they
+// do when drawn without the disk cache.
+@(private = "file")
+MATTE :: 20
+
+@(private = "file")
+flatten :: proc(pixels: []u8) {
+	for i := 0; i + 3 < len(pixels); i += 4 {
+		a := u32(pixels[i + 3])
+		for k in 0 ..< 3 do pixels[i + k] = u8((u32(pixels[i + k]) * a + MATTE * (255 - a) + 127) / 255)
+		pixels[i + 3] = 255
+	}
 }
 
 // `long_px` on the long side, never enlarged.
