@@ -77,19 +77,28 @@ Loader :: struct {
 	thumb_hi:  int,
 }
 
+// Whether a disk thumbnail may be made from the original here. A thumbnail
+// of another machine's image (#57) can only be read from the disk cache.
+Cache_Only :: enum u8 {
+	No,
+	Retry, // found in the cache by the grid: if it's gone or unreadable, skip it, so the grid asks the host again
+	Fail, // just stored from the host: if it can't be read back, fail
+}
+
 @(private = "file")
 Job :: struct {
-	loader:  ^Loader,
-	path:    string, // owned
-	id:      int,
-	pos:     int,
-	max_px:  int,
-	thumb:   bool,
-	disk:    bool,
-	raw:     bool,
-	develop: bool,
-	data:    []u8, // owned: a preview from another machine to decode instead of `path`
-	meta:    cache.Meta, // its original's size and orientation
+	loader:     ^Loader,
+	path:       string, // owned
+	id:         int,
+	pos:        int,
+	max_px:     int,
+	thumb:      bool,
+	disk:       bool,
+	raw:        bool,
+	develop:    bool,
+	cache_only: Cache_Only,
+	data:       []u8, // owned: a preview from another machine to decode instead of `path`
+	meta:       cache.Meta, // its original's size and orientation
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -127,10 +136,11 @@ loader_destroy :: proc(l: ^Loader) {
 // thumbnail is read from the disk cache, or made at its stored size and
 // saved there; max_px is then only echoed back in the result. `develop`
 // develops a RAW file's sensor data at full size (max_px is ignored); `raw`
-// is only echoed back.
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false) {
+// is only echoed back. `cache_only` is for a disk thumbnail of another
+// machine's image.
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false, cache_only := Cache_Only.No) {
 	job := new(Job)
-	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop}
+	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop, cache_only = cache_only}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -227,7 +237,14 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 			if decode_cached(l, job, path, m, &res) do return
 			cache.thumb_forget(l.cache, job.id)
 		}
-		decode_for_cache(l, job, &res)
+		switch job.cache_only {
+		case .No:
+			decode_for_cache(l, job, &res)
+		case .Retry:
+			res.skipped = true
+		case .Fail:
+			res.err, res.detail = .Read, strings.clone("couldn't read the thumbnail back from the disk cache")
+		}
 		return
 	}
 	// Camera details for the info drawer, once per image: not for

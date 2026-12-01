@@ -229,6 +229,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		})
 	}
 	defer cache.close(v.cache) // after the loader and header pass, which write to it
+	if v.cache == nil && len(opts.remotes) > 0 {
+		log.warn("folders on other machines show no thumbnails without the disk cache; images still open")
+	}
 
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	v.loader.cache = v.cache
@@ -329,7 +332,7 @@ remote_done :: proc(data: rawptr, r: ^remote.Result) {
 		if r.preview {
 			loader_request_data(&v.loader, r.jpeg, r.meta, r.id, r.pos, r.px, r.raw)
 		} else {
-			loader_request(&v.loader, path_of(v, r.id), r.id, r.pos, r.px, thumb = true, disk = true)
+			loader_request(&v.loader, path_of(v, r.id), r.id, r.pos, r.px, thumb = true, disk = true, cache_only = .Fail)
 		}
 		return
 	}
@@ -630,7 +633,8 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		// Before the scan ends, positions aren't final: the image's place in
 		// the sorted list may be far from 0, and the job mustn't be dropped.
 		path, raw := source_of(v, id)
-		if r := library.remote_of(v.list, id); !v.scanning && r != nil {
+		// While scanning there's no list yet (one local file is open).
+		if r := library.remote_of(v.list, id) if !v.scanning else nil; r != nil {
 			// Made on the host at screen size (#57).
 			remote.request_preview((^remote.Conn)(r), id, pos, v.display_px, raw, path)
 			delete(path)

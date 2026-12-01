@@ -175,7 +175,12 @@ receive :: proc(c: ^Conn) {
 	sender := thread.create_and_start_with_poly_data(c, send)
 	br: bufio.Reader
 	bufio.reader_init(&br, os.to_reader(s.serve.out), 64 * 1024)
+	eof := false
 	for {
+		if _, perr := bufio.reader_peek(&br, 1); perr != nil {
+			eof = true
+			break
+		}
 		r, ok := library.read_thumb_result(&br)
 		if !ok do break
 		sync.mutex_lock(&c.mutex)
@@ -200,11 +205,14 @@ receive :: proc(c: ^Conn) {
 	bufio.reader_destroy(&br)
 
 	// The helper ended: pixe is quitting (cancelled), or the connection broke.
+	// Or it sent something this version can't read, and is ended here: it
+	// would wait on its stdin for good.
 	sync.mutex_lock(&c.mutex)
 	cancelled := c.cancelled
 	sync.cond_broadcast(&s.cond)
 	sync.mutex_unlock(&c.mutex)
-	_, msg := finish(c, &s.serve)
+	_, msg := finish(c, &s.serve, stop = !eof)
+	if !eof do msg = "pixe-remote sent something this version can't read"
 	fail(c, "" if cancelled else msg if msg != "" else "the connection to the host ended")
 	thread.join(sender)
 	thread.destroy(sender)

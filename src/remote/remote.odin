@@ -47,13 +47,15 @@ EXIT_UPLOAD :: 5 // the helper isn't on the host yet; prints its arch
 // may be fish or csh: so no single quotes, backslashes or `!` in it. $f is
 // the helper's file name for the host's system, with a hash of the binary in
 // it, so a changed build is uploaded again. `upload` reads the binary from
-// stdin and deletes older builds; anything else runs the helper.
+// stdin into a temporary file of its own, so two pixes uploading at once
+// don't mix their writes, moves it in place and deletes older builds;
+// anything else runs the helper.
 @(private = "file")
 SCRIPT_HEAD :: `case $(uname -sm) in `
 @(private = "file")
 SCRIPT_TAIL :: `*) echo "pixe-remote has no build for $(uname -sm)" >&2; exit 4;; esac; ` +
 	`d=${XDG_CACHE_HOME:-$HOME/.cache}/pixe; ` +
-	`if [ "$1" = upload ]; then mkdir -p "$d" && cat > "$d/$f.tmp" && chmod 755 "$d/$f.tmp" && mv "$d/$f.tmp" "$d/$f" || exit 1; ` +
+	`if [ "$1" = upload ]; then t=$d/$f.$$.tmp; mkdir -p "$d" && cat > "$t" && chmod 755 "$t" && mv "$t" "$d/$f" || exit 1; ` +
 	`for o in "$d"/pixe-remote-*; do case $o in "$d/$f"|*.tmp) ;; *) rm -f "$o";; esac; done; exit 0; fi; ` +
 	`if [ -x "$d/$f" ]; then exec "$d/$f" "$@"; fi; echo "$a"; exit 5`
 
@@ -227,15 +229,18 @@ start_locked :: proc(cmd: []string, stdin, stdout, stderr: ^os.File) -> (os.Proc
 	return os.process_start({command = cmd, stdin = stdin, stdout = stdout, stderr = stderr})
 }
 
-// Waits for `pr`; its exit code, and its last line on stderr (or a
-// description of the code) for showing.
+// Waits for `pr`, ending it first with `stop` (its output wasn't read to the
+// end, so it may be blocked writing, or waiting on its stdin); its exit code,
+// and its last line on stderr (or a description of the code) for showing.
 @(private)
-finish :: proc(c: ^Conn, pr: ^Proc) -> (code: int, msg: string) {
+finish :: proc(c: ^Conn, pr: ^Proc, stop := false) -> (code: int, msg: string) {
 	sync.mutex_lock(&c.mutex)
+	if stop && pr.running do _ = os.process_kill(pr.p)
 	pr.running = false // past this point it may be reaped
 	sync.mutex_unlock(&c.mutex)
 	state, err := os.process_wait(pr.p)
-	code = state.exit_code if err == nil else -1
+	// macOS gives an exit status of 255 as 0xFFFFFF.
+	code = state.exit_code & 0xFF if err == nil else -1
 
 	// Only what's there already: a ControlPersist master forked from this
 	// ssh may keep the pipe open for minutes.
@@ -258,7 +263,9 @@ finish :: proc(c: ^Conn, pr: ^Proc) -> (code: int, msg: string) {
 	case code == EXIT_NO_FOLDER:
 		msg = fmt.tprintf("%s: no such folder", c.path)
 	case code == 255:
-		msg = "ssh couldn't connect"
+		// A failed connect says why on stderr; this is ssh's code for
+		// anything else going wrong, such as the helper being killed.
+		msg = "the connection to the host broke"
 	case:
 		msg = fmt.tprintf("ssh exited with code %d", code)
 	}
@@ -266,9 +273,9 @@ finish :: proc(c: ^Conn, pr: ^Proc) -> (code: int, msg: string) {
 }
 
 @(private = "file")
-close :: proc(r: ^library.Remote) -> string {
+close :: proc(r: ^library.Remote, stop: bool) -> string {
 	c := (^Conn)(r)
-	code, msg := finish(c, &c.scan)
+	code, msg := finish(c, &c.scan, stop)
 	if code == 0 || msg == "" do return ""
 	return msg
 }

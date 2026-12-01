@@ -617,11 +617,17 @@ refresh_thumbs :: proc(v: ^Viewer) {
 		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
 		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
 		px, disk := px, disk
+		cache_only := Cache_Only.No
 		if r := library.remote_of(v.list, id); r != nil {
 			// Only at the stored size, through the disk cache: a miss is
 			// made on the host, then read from the cache like a hit.
-			if v.cache == nil do return
-			px, disk = int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE), true
+			if v.cache == nil {
+				// Nowhere to put them; said once at launch.
+				g.thumbs[id] = {err = .Read, max_px = px}
+				v.dirty = true
+				return
+			}
+			px, disk, cache_only = int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE), true, .Retry
 			if asked, ok := g.requested[id]; ok && asked == px do return
 			if t, ok := g.thumbs[id]; ok && (t.err != .None || t.max_px >= px) do return
 			if _, _, cached := cache.thumb_lookup(v.cache, id, context.temp_allocator); !cached {
@@ -631,7 +637,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 			}
 		}
 		g.requested[id] = px
-		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk)
+		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk, cache_only = cache_only)
 	}
 	for p in vis_lo ..< vis_end do want(v, p, px, disk)
 	for p in vis_end ..= hi do want(v, p, px, disk)

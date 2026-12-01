@@ -70,10 +70,13 @@ cmake --build "$work/jpeg" --target turbojpeg-static -j "$(getconf _NPROCESSORS_
 cp "$work/jpeg/libturbojpeg.a" "$out/"
 
 mkdir -p "$work/lcms2"
+pids=()
 for f in "$work/lcms2-$LCMS2"/src/*.c; do
 	"$cc" -O2 -c "$f" -I"$work/lcms2-$LCMS2/include" -o "$work/lcms2/$(basename "$f" .c).o" &
+	pids+=($!)
 done
-wait
+# A bare `wait` returns 0 whatever the jobs did.
+for pid in "${pids[@]}"; do wait "$pid"; done
 rm -f "$out/liblcms2.a"
 zig ar rcs "$out/liblcms2.a" "$work"/lcms2/*.o
 

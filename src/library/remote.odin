@@ -15,10 +15,12 @@ Remote :: struct {
 	// On the reader thread: starts the helper and returns its output, which
 	// begins after REMOTE_MAGIC; or an error to show.
 	open:   proc(r: ^Remote) -> (out: io.Reader, err: string),
-	// After a successful open: waits for the helper to exit; the error to
-	// show, or "".
-	close:  proc(r: ^Remote) -> (err: string),
-	// From another thread: stops the helper so a blocked read returns.
+	// After a successful open: waits for the helper to exit, ending it first
+	// with `stop` (the stream wasn't read to the end); the error to show, or
+	// "". Thumbnails and previews from the host carry on.
+	close:  proc(r: ^Remote, stop: bool) -> (err: string),
+	// From another thread, when pixe is quitting: stops the helper so a
+	// blocked read returns, and everything else on the connection.
 	cancel: proc(r: ^Remote),
 
 	// Filled in by the scanner, under its mutex.
@@ -167,7 +169,7 @@ put_str :: proc(rw: ^Record_Writer, s: string) {
 @(private)
 read_remote :: proc(s: ^Scanner, r: ^Remote) {
 	out, err := r.open(r)
-	opened, ended := err == "", false
+	opened, ended, eof := err == "", false, false
 	if opened {
 		br: bufio.Reader
 		bufio.reader_init(&br, out, 64 * 1024)
@@ -176,7 +178,10 @@ read_remote :: proc(s: ^Scanner, r: ^Remote) {
 		defer delete(names)
 		for !sync.atomic_load(&s.cancel) && !ended {
 			tag, rerr := bufio.reader_read_byte(&br)
-			if rerr != nil do break
+			if rerr != nil {
+				eof = true
+				break
+			}
 			ok := true
 			#partial switch Record(tag) {
 			case .Folder:
@@ -218,11 +223,12 @@ read_remote :: proc(s: ^Scanner, r: ^Remote) {
 		}
 	}
 	if opened {
-		// The helper may still be writing, and wouldn't exit while its
-		// output isn't read.
-		if !ended do r.cancel(r)
-		cerr := r.close(r)
-		if err == "" && !ended do err = cerr if cerr != "" else "the connection ended before the walk was over"
+		// Stopped reading before the end of the stream: the helper may still
+		// be writing, and wouldn't exit while its output isn't read. Ending
+		// it makes ssh's own message meaningless.
+		stop := !ended && !eof
+		cerr := r.close(r, stop)
+		if err == "" && !ended do err = cerr if cerr != "" && !stop else "the connection ended before the walk was over"
 	}
 	if sync.atomic_load(&s.cancel) do return
 	if err != "" {

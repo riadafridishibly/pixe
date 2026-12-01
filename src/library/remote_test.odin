@@ -50,7 +50,7 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 		bytes.reader_init(&test_in, data)
 		r := Remote{host = "host"}
 		r.open = proc(r: ^Remote) -> (io.Reader, string) {return bytes.reader_to_stream(&test_in), ""}
-		r.close = proc(r: ^Remote) -> string {return ""}
+		r.close = proc(r: ^Remote, stop: bool) -> string {return ""}
 		r.cancel = proc(r: ^Remote) {}
 		s: Scanner
 		scan_start(&s, nil, true, remotes = []^Remote{&r})
