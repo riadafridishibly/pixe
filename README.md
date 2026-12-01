@@ -108,13 +108,13 @@ Image sizes and thumbnails are cached on disk between launches:
 | Arrow keys, `h` `j` `k` `l` | Move the selection |
 | `n` `Page Down` / `p` `Page Up` | Page down / up |
 | `g` `Home` / `G` `End` | First / last image |
-| `Enter`, double-click | Open the selected image |
-| Click | Select |
+| `Enter` | Open the selected image |
+| Click | Open the image or folder. A double click opens it once |
 | Scroll, two-finger swipe | Scroll, with momentum |
 | `+` / `-` / `0`, pinch | Larger / smaller / default thumbnails |
 | `Shift` + `F` | Folder headers on / off |
 | `b` | Folder view on / off: one folder at a time, its subfolders as tiles, a clickable path on top |
-| `Enter`, `Cmd` + `↓`, double-click | Folder view: open the selected folder or image |
+| `Enter`, `Cmd` + `↓` | Folder view: open the selected folder or image |
 | `Esc`, `Backspace`, `Cmd` + `↑`, click a path segment | Folder view: up a folder (`Esc` does nothing outside it) |
 | `q` | Quit |
 

@@ -499,23 +499,17 @@ grid_open :: proc(v: ^Viewer, c: int) {
 	else do browse_open(v, c)
 }
 
-// A click selects; a double click opens. x, y in points from the window's top left.
+// A click opens the folder or photo under it. Fast clicks come in pairs:
+// the second of each is the rest of a double click, which the first already
+// handled. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
+	if clicks % 2 == 0 do return
+	if path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y) do return
 	g := &v.grid
-	after_path := g.paths.took_click
-	g.paths.took_click = path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y)
-	if g.paths.took_click do return
-	// A path click moves the grid under the pointer; the rest of a double
-	// click mustn't open whatever is there now. Path clicks themselves always
-	// count, so the up button and segments can be clicked in quick succession.
-	// Clicks keep counting up while they come fast; each second one is a
-	// double click, so clicking on keeps going into folders.
-	double := clicks >= 2 && clicks % 2 == 0
-	if double && after_path do return
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
-	if double do grid_open(v, c)
+	grid_open(v, c)
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {

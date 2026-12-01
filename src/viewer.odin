@@ -140,6 +140,7 @@ Viewer :: struct {
 	view:          View,
 	gesture:       Scroll_Gesture,
 	pinch_mode:    Mode, // the mode a pinch began in; it only applies there
+	click_mode:    Mode, // the mode a run of fast clicks began in
 	watchdog:      Watchdog,
 	chrome:        Chrome,
 
@@ -429,12 +430,15 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		}
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
+		if ev.button.clicks == 1 do v.click_mode = v.mode
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
 		} else if ev.button.button == SDL.BUTTON_LEFT {
 			if chrome_click(v, ev.button.x, ev.button.y) {
 				// taken by the controls
-			} else if ev.button.clicks == 2 {
+			} else if ev.button.clicks % 2 == 0 && v.click_mode == .Image {
+				// Every second click of a fast run, unless the run began in
+				// the grid with the click that opened this image.
 				v.view.dragging = false
 				smart_zoom(v)
 			} else if pan := can_pan(v); pan.x || pan.y {
