@@ -152,11 +152,8 @@ thumbnail_sizes :: proc(t: ^testing.T) {
 own_files_are_not_cached :: proc(t: ^testing.T) {
 	dir := temp_cache_dir("own")
 	defer os.remove_all(dir)
-	c := open(test_options(dir))
-	if !testing.expect(t, c != nil) do return
-	defer close(c)
-	testing.expect(t, os.exists(fmt.tprintf("%s/%s", dir, library.CACHE_TAG)))
 
+	// Made first so it's freed last: the writer reads it until close.
 	l: library.List
 	library.list_init(&l)
 	defer library.list_destroy(&l)
@@ -165,6 +162,11 @@ own_files_are_not_cached :: proc(t: ^testing.T) {
 	library.list_add(&l, inside, "a.jpg", {1, 1})
 	library.list_add(&l, outside, "b.jpg", {1, 1})
 	library.list_sort(&l)
+
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	defer close(c)
+	testing.expect(t, os.exists(fmt.tprintf("%s/%s", dir, library.CACHE_TAG)))
 	load(c, &l)
 	testing.expect(t, !thumb_store(c, 0, {10, 10, 1}, {1, 2, 3}))
 	testing.expect(t, thumb_store(c, 1, {10, 10, 1}, {1, 2, 3}))
