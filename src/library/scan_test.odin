@@ -9,11 +9,11 @@ import "core:testing"
 // Run with ./build.sh test.
 
 @(private = "file")
-names_found :: proc(args: []string, recursive := true, hidden := false) -> []string {
+names_found :: proc(args: []string, recursive := true, hidden := false, no_skip := false) -> []string {
 	// The scan's threads free what scan_start allocates with their own
 	// context, which is the plain heap, not the test runner's allocator.
 	context.allocator = runtime.heap_allocator()
-	s := Scanner{hidden = hidden}
+	s := Scanner{hidden = hidden, no_skip = no_skip}
 	scan_start(&s, args, recursive)
 	scan_wait(&s)
 	out := make([dynamic]string, context.temp_allocator)
@@ -47,6 +47,26 @@ walk_skips_cache_folders :: proc(t: ^testing.T) {
 	// Without the signature it's just a file.
 	testing.expect(t, os.write_entire_file(tag, transmute([]u8)string("not a tag\n")) == nil)
 	testing.expect(t, slice.equal(names_found({root}), []string{"a.jpg", "b.jpg", "c.jpg", "d.jpg"}))
+}
+
+// Dependency and app folders are left out of a walk unless --no-skip, but
+// open when asked for by name.
+@(test)
+walk_skips_dependency_folders :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root := fmt.tprintf("%s/pixe-skip-test", base)
+	_ = os.remove_all(root)
+	defer os.remove_all(root)
+	DIRS :: []string{"web/node_modules/pkg", "go/pkg/mod/x", "go/mod", "Foo.App/Contents", "photos"}
+	for d in DIRS do testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", root, d)) == nil)
+	FILES :: []string{"web/node_modules/pkg/a.png", "go/pkg/mod/x/b.png", "go/mod/c.jpg", "Foo.App/Contents/d.png", "photos/e.jpg"}
+	for f in FILES do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, f), []u8{}) == nil)
+
+	testing.expect(t, slice.equal(names_found({root}), []string{"c.jpg", "e.jpg"}))
+	testing.expect(t, slice.equal(names_found({root}, no_skip = true), []string{"a.png", "b.png", "c.jpg", "d.png", "e.jpg"}))
+	nm := fmt.tprintf("%s/web/node_modules", root)
+	testing.expect(t, slice.equal(names_found({nm}), []string{"a.png"}))
+	testing.expect(t, slice.equal(names_found({root, nm}), []string{"a.png", "c.jpg", "e.jpg"}))
 }
 
 // Overlapping arguments list each image once (#53).

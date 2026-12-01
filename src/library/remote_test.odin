@@ -110,14 +110,12 @@ thumb_requests_round_trip :: proc(t: ^testing.T) {
 // The helper's scanner reads back the options pixe's scanner was given.
 @(test)
 scan_flags_round_trip :: proc(t: ^testing.T) {
-	for hidden in ([]bool{false, true}) {
-		for recursive in ([]bool{false, true}) {
-			s := Scanner{hidden = hidden, recursive = recursive}
-			got_hidden, got_recursive := false, true
-			for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got_hidden, &got_recursive))
-			testing.expect(t, got_hidden == hidden && got_recursive == recursive)
-		}
+	for i in 0 ..< 8 {
+		s := Scanner{hidden = i & 1 != 0, no_skip = i & 2 != 0, recursive = i & 4 != 0}
+		got := Scanner{recursive = true}
+		for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got))
+		testing.expect(t, got.hidden == s.hidden && got.no_skip == s.no_skip && got.recursive == s.recursive)
 	}
-	h, r := false, true
-	testing.expect(t, !parse_scan_flag("--bogus", &h, &r))
+	got: Scanner
+	testing.expect(t, !parse_scan_flag("--bogus", &got))
 }

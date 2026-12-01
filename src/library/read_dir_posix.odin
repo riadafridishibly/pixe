@@ -54,7 +54,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 
 		#partial switch type {
 		case .DIR:
-			if job.recursive do append(subdirs, join(job.path, name))
+			if job.recursive && !skip_dir(s, job.path, name) do append(subdirs, join(job.path, name))
 		case .REG:
 			if is_cache_tag(job, name) {
 				drop_folder(names, subdirs)

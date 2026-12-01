@@ -35,6 +35,7 @@ Scanner :: struct {
 	// list. Called from the workers without the mutex held.
 	on_folder:   proc(dir: string, names: []Found),
 	hidden:      bool, // also walk names starting with "."; set before scan_start
+	no_skip:     bool, // also walk the folders skip_dir leaves out; set before scan_start
 	recursive:   bool, // scan_start's
 
 	mutex:       sync.Mutex,
@@ -120,6 +121,25 @@ skip_entry :: proc(s: ^Scanner, name: string) -> bool {
 	if len(name) == 0 do return true
 	if name[0] != '.' do return false
 	return !s.hidden || name == "." || name == ".." || strings.has_prefix(name, "._")
+}
+
+// Folders that hold dependencies, build output or app resources rather than
+// photos. The walk doesn't go into them unless --no-skip is given; a folder
+// given as an argument is still walked. Names that are sometimes photo
+// folders too (build, vendor, target) are not here.
+SKIP_DIRS :: [?]string{"node_modules", "bower_components", "__pycache__", "site-packages", "Pods", "DerivedData"}
+// App bundles and asset catalogs, where most icons on a Mac are.
+SKIP_DIR_EXTS :: [?]string{".app", ".framework", ".bundle", ".xcassets"}
+
+// Whether the walk leaves out subfolder `name` of folder `dir`.
+@(private)
+skip_dir :: proc(s: ^Scanner, dir, name: string) -> bool {
+	if s.no_skip do return false
+	for d in SKIP_DIRS do if name == d do return true
+	ext := filepath.ext(name)
+	if ext != "" do for e in SKIP_DIR_EXTS do if strings.equal_fold(ext, e) do return true
+	// Go's module cache, $GOPATH/pkg/mod.
+	return name == "mod" && filepath.base(dir) == "pkg"
 }
 
 // Starts walking `args`: folders (recursively unless told otherwise) and

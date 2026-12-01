@@ -171,17 +171,21 @@ put_str :: proc(rw: ^Record_Writer, s: string) {
 scan_flags :: proc(s: ^Scanner, allocator := context.temp_allocator) -> []string {
 	flags := make([dynamic]string, allocator)
 	if s.hidden do append(&flags, "--hidden")
+	if s.no_skip do append(&flags, "--no-skip")
 	if !s.recursive do append(&flags, "--no-recursive")
 	return flags[:]
 }
 
-// Sets what one of scan_flags' flags says; false for one it doesn't know.
-parse_scan_flag :: proc(flag: string, hidden, recursive: ^bool) -> bool {
+// Sets in `s` what one of scan_flags' flags says; false for one it doesn't
+// know.
+parse_scan_flag :: proc(flag: string, s: ^Scanner) -> bool {
 	switch flag {
 	case "--hidden":
-		hidden^ = true
+		s.hidden = true
+	case "--no-skip":
+		s.no_skip = true
 	case "--no-recursive":
-		recursive^ = false
+		s.recursive = false
 	case:
 		return false
 	}
