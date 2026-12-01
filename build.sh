@@ -69,21 +69,36 @@ if [[ ! -f $clay || third_party/clay/clay.h -nt $clay || third_party/clay/clay.c
 fi
 
 # pixe-remote, the helper that `pixe host:path` runs on the host (#57): the
-# scanner built for Linux and linked statically against musl by zig, so it
-# runs whatever libc the host has. pixe embeds both builds. Without zig,
-# pixe is built without them and can't open remote folders.
+# scanner and the thumbnail code built for Linux and linked statically
+# against musl by zig, so it runs whatever libc the host has. Its C libraries
+# are built by tools/remote-deps.sh (needs cmake), once. pixe embeds both
+# builds. Without zig, pixe is built without them and can't open remote
+# folders.
 rm -rf build/pixe-remote
 if [[ $mode == test ]]; then
 	:
 elif command -v zig >/dev/null; then
 	for arch in amd64:x86_64 arm64:aarch64; do
+		deps=build/remote-deps/${arch##*:}
+		if [[ ! -f $deps/libturbojpeg.a || tools/remote-deps.sh -nt $deps/libturbojpeg.a ]]; then
+			tools/remote-deps.sh "${arch##*:}" "$deps"
+		fi
 		obj=build/pixe-remote/obj-${arch%%:*}
 		mkdir -p "$obj"
 		odin build src/helper -target:linux_${arch%%:*} -build-mode:obj -o:speed -vet -strict-style -out:"$obj"/helper.o
-		zig cc -target "${arch##*:}"-linux-musl -static -s "$obj"/*.o -o build/pixe-remote/linux-${arch%%:*}
+		zig cc -target "${arch##*:}"-linux-musl -static -s "$obj"/*.o "$deps"/*.a -o build/pixe-remote/linux-${arch%%:*}
 	done
 else
 	echo "note: zig not found, so this build can't open remote folders (brew install zig)" >&2
+fi
+
+# stb_image_resize2 for the thumbnails, from the copy Odin ships (see
+# src/cache/thumb.odin).
+stb=build/stb/libstb_image_resize2.a
+if [[ ! -f $stb ]]; then
+	mkdir -p build/stb
+	cc -O2 -c "$(odin root)/vendor/stb/src/stb_image_resize2.c" -o build/stb/stb_image_resize2.o
+	ar rcs "$stb" build/stb/stb_image_resize2.o
 fi
 
 if [[ $mode == test ]]; then

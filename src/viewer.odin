@@ -14,6 +14,7 @@ import "decode"
 import "gfx"
 import "library"
 import "platform"
+import "remote"
 import "ui"
 import SDL "vendor:sdl3"
 
@@ -238,6 +239,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
 	defer headers_stop(&v.headers) // before the scan's list is freed
+	for r in opts.remotes do remote.thumbs_init((^remote.Conn)(r), v.cache, remote_thumb_done, rawptr(&v))
+	// Before the loader and the cache: the sessions hand results to both.
+	defer for r in opts.remotes do remote.stop_thumbs((^remote.Conn)(r))
 
 	update_size(&v)
 	if v.mode == .Image do refresh_neighbors(&v)
@@ -314,6 +318,17 @@ initial_display :: proc() -> SDL.DisplayID {
 is_animating :: proc(v: ^Viewer) -> bool {
 	return v.state == .Momentum || v.state == .Settling || v.side_fade != (1 if v.strip_visible else 0) || v.view.animating ||
 		v.grid.animating || v.grid.coasting || chrome_animating(v)
+}
+
+// A remote thumbnail is over (remote.Thumb_Done): once it's in the disk
+// cache, the loader reads it from there like any cached one.
+remote_thumb_done :: proc(data: rawptr, id, pos, px: int, err: decode.Error, detail: string, skipped: bool) {
+	v := (^Viewer)(data)
+	if err == .None && !skipped {
+		loader_request(&v.loader, path_of(v, id), id, pos, px, thumb = true, disk = true)
+		return
+	}
+	loader_post(&v.loader, {id = id, err = err, detail = strings.clone(detail), thumb = true, disk = true, max_px = px, skipped = skipped})
 }
 
 // Switches to the sorted list once the walk is over.

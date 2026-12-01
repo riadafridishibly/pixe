@@ -28,7 +28,7 @@ Remote :: struct {
 
 // The helper's first bytes. The number changes with the record format, and
 // is part of the build hash that names the helper on the host anyway.
-REMOTE_MAGIC :: "pixe-remote 1\n"
+REMOTE_MAGIC :: "pixe-remote 2\n"
 
 Remote_Counts :: struct {
 	dirs, files, errors: int,
@@ -41,6 +41,70 @@ Record :: enum u8 {
 	Folder   = 'F', // path, count, then per image: name, twin, size, mtime
 	Progress = 'P', // dirs, files, errors, current folder
 	End      = 'E', // dirs, files, errors; the walk is over
+	Thumb    = 'T', // pixe to helper: id, path, short side px, quality
+	Made     = 'M', // helper to pixe: id, error, detail, w, h, orientation, jpeg
+}
+
+// A thumbnail from pixe-remote: cache.thumb_from_file's result on the host.
+// `err` is a decode.Error, which this package doesn't know.
+Thumb_Result :: struct {
+	id:             int,
+	err:            int,
+	detail:         string,
+	w, h:           int, // the original's, before orientation
+	orientation:    int,
+	jpeg:           []u8, // the cache file; empty on error
+}
+
+write_thumb_request :: proc(rw: ^Record_Writer, id: int, path: string, px, quality: int) {
+	sync.guard(&rw.mutex)
+	put_u8(rw, u8(Record.Thumb))
+	put_int(rw, id)
+	put_str(rw, path)
+	put_int(rw, px)
+	put_int(rw, quality)
+	if err := bufio.writer_flush(&rw.w); err != nil && rw.err == nil do rw.err = err
+}
+
+write_thumb_result :: proc(rw: ^Record_Writer, t: Thumb_Result) {
+	sync.guard(&rw.mutex)
+	put_u8(rw, u8(Record.Made))
+	put_int(rw, t.id)
+	put_int(rw, t.err)
+	put_str(rw, t.detail)
+	put_int(rw, t.w)
+	put_int(rw, t.h)
+	put_int(rw, t.orientation)
+	put_str(rw, string(t.jpeg))
+	if err := bufio.writer_flush(&rw.w); err != nil && rw.err == nil do rw.err = err
+}
+
+// The next request; the path is in the temp allocator. ok is false at the
+// end of the stream or on anything else.
+read_thumb_request :: proc(br: ^bufio.Reader) -> (id: int, path: string, px, quality: int, ok: bool) {
+	tag, err := bufio.reader_read_byte(br)
+	if err != nil || Record(tag) != .Thumb do return
+	ok = true
+	id = get_int(br, &ok)
+	path = get_str(br, &ok)
+	px = get_int(br, &ok)
+	quality = get_int(br, &ok)
+	return
+}
+
+// The next result; detail and jpeg are in the temp allocator.
+read_thumb_result :: proc(br: ^bufio.Reader) -> (t: Thumb_Result, ok: bool) {
+	tag, err := bufio.reader_read_byte(br)
+	if err != nil || Record(tag) != .Made do return
+	ok = true
+	t.id = get_int(br, &ok)
+	t.err = get_int(br, &ok)
+	t.detail = get_str(br, &ok)
+	t.w = get_int(br, &ok)
+	t.h = get_int(br, &ok)
+	t.orientation = get_int(br, &ok)
+	t.jpeg = transmute([]u8)get_str(br, &ok)
+	return
 }
 
 // Helper side: the writer is shared by the workers, so each record goes out
@@ -110,7 +174,7 @@ read_remote :: proc(s: ^Scanner, r: ^Remote) {
 			tag, rerr := bufio.reader_read_byte(&br)
 			if rerr != nil do break
 			ok := true
-			switch Record(tag) {
+			#partial switch Record(tag) {
 			case .Folder:
 				dir := get_str(&br, &ok)
 				clear(&names)
@@ -123,7 +187,7 @@ read_remote :: proc(s: ^Scanner, r: ^Remote) {
 				}
 				if !ok do break
 				sync.guard(&s.mutex)
-				id := list_add_dir(&s.list, strings.concatenate({r.host, ":", dir}, context.temp_allocator), remote = true)
+				id := list_add_dir(&s.list, strings.concatenate({r.host, ":", dir}, context.temp_allocator), r)
 				for n in names do list_add(&s.list, id, n.name, n.stat, n.twin)
 				s.recent[s.nrecent % RECENT] = {id, len(names)}
 				s.nrecent += 1
@@ -185,7 +249,7 @@ get_str :: proc(br: ^bufio.Reader, ok: ^bool) -> string {
 		return ""
 	}
 	n := int(endian.unchecked_get_u32le(buf[:]))
-	if n > 1 << 20 {
+	if n > 64 << 20 {
 		ok^ = false
 		return ""
 	}

@@ -28,7 +28,7 @@ is_raw :: proc(name: string) -> bool {
 // order and never change; `order` is the sorted view, filled in by list_sort.
 List :: struct {
 	dirs:    [dynamic]string,
-	remote:  [dynamic]bool, // per dir: on another machine (see Remote)
+	remote:  [dynamic]^Remote, // per dir: the root on another machine it came from, or nil
 	entries: [dynamic]Entry,
 	order:   []u32, // sorted position -> entry id
 	pos:     []u32, // entry id -> sorted position
@@ -64,7 +64,7 @@ list_destroy :: proc(l: ^List) {
 	virtual.arena_destroy(&l.arena)
 }
 
-list_add_dir :: proc(l: ^List, dir: string, remote := false) -> u32 {
+list_add_dir :: proc(l: ^List, dir: string, remote: ^Remote = nil) -> u32 {
 	append(&l.dirs, strings.clone(dir, virtual.arena_allocator(&l.arena)))
 	append(&l.remote, remote)
 	return u32(len(l.dirs) - 1)
@@ -78,6 +78,11 @@ list_add :: proc(l: ^List, dir: u32, name: string, stat: Stat, twin := "") -> in
 
 // Whether an entry is on another machine.
 is_remote :: proc(l: ^List, id: int) -> bool {
+	return l.remote[l.entries[id].dir] != nil
+}
+
+// The root on another machine an entry came from, or nil.
+remote_of :: proc(l: ^List, id: int) -> ^Remote {
 	return l.remote[l.entries[id].dir]
 }
 

@@ -68,10 +68,17 @@ Conn :: struct {
 	path:       string, // as given after "host:"
 	control:    string, // ControlPath, or "" for none
 	mutex:      sync.Mutex,
-	p:          os.Process,
-	running:    bool, // p may be killed
-	cancelled:  bool,
-	out, errs:  ^os.File, // read ends of the helper's stdout and stderr
+	cancelled:  bool, // pixe is quitting: start nothing more
+	scan:       Proc, // the walk, then the upload if needed
+	thumbs:     Thumbs, // see thumbs.odin
+}
+
+// An ssh running the script.
+@(private)
+Proc :: struct {
+	p:         os.Process,
+	running:   bool, // p may be killed; under Conn.mutex
+	out, errs: ^os.File, // read ends of its stdout and stderr
 }
 
 // `[user@]host:path` that isn't a local file or folder: the host and the
@@ -122,6 +129,7 @@ make_conn :: proc(host, path, cache_dir: string) -> ^Conn {
 }
 
 destroy_conn :: proc(c: ^Conn) {
+	thumbs_destroy(c)
 	delete(c.host)
 	delete(c.path)
 	delete(c.control)
@@ -134,14 +142,14 @@ open :: proc(r: ^library.Remote) -> (out: io.Reader, err: string) {
 	c := (^Conn)(r)
 	arg := string(hex.encode(transmute([]u8)c.path, context.temp_allocator))
 	for attempt in 0 ..< 2 {
-		if err = start(c, nil, "scan", arg); err != "" do return
+		if err = start(c, &c.scan, nil, "scan", arg); err != "" do return
 		magic: [len(library.REMOTE_MAGIC)]u8
-		n, _ := io.read_full(os.to_reader(c.out), magic[:])
-		if string(magic[:n]) == library.REMOTE_MAGIC do return os.to_reader(c.out), ""
+		n, _ := io.read_full(os.to_reader(c.scan.out), magic[:])
+		if string(magic[:n]) == library.REMOTE_MAGIC do return os.to_reader(c.scan.out), ""
 
 		// Not the helper: the script, which says why on stderr (or which
 		// helper it needs on stdout).
-		code, msg := finish(c)
+		code, msg := finish(c, &c.scan)
 		if code == EXIT_UPLOAD && attempt == 0 {
 			if err = upload(c, strings.trim_space(string(magic[:n]))); err != "" do return
 			continue
@@ -159,7 +167,7 @@ upload :: proc(c: ^Conn, arch: string) -> string {
 	if bin == "" do return fmt.tprintf("this pixe build has no pixe-remote for %s", arch)
 	r, w, perr := os.pipe()
 	if perr != nil do return "can't make a pipe"
-	err := start(c, r, "upload", "-")
+	err := start(c, &c.scan, r, "upload", "-")
 	os.close(r)
 	if err != "" {
 		os.close(w)
@@ -167,15 +175,15 @@ upload :: proc(c: ^Conn, arch: string) -> string {
 	}
 	_, werr := os.write(w, transmute([]u8)bin)
 	os.close(w)
-	code, msg := finish(c)
+	code, msg := finish(c, &c.scan)
 	if code != 0 || werr != nil do return msg if msg != "" else "couldn't copy pixe-remote to the host"
 	return ""
 }
 
-// Starts ssh running the script with `mode` and `arg`. Its stdout and stderr
-// go to c.out and c.errs; `stdin` is nil for none.
-@(private = "file")
-start :: proc(c: ^Conn, stdin: ^os.File, mode, arg: string) -> string {
+// Starts ssh running the script with `mode` and `arg`, as `pr`. `stdin` is
+// nil for none.
+@(private)
+start :: proc(c: ^Conn, pr: ^Proc, stdin: ^os.File, mode, arg: string) -> string {
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, "ssh", "-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=10")
 	if c.control != "" {
@@ -209,7 +217,7 @@ start :: proc(c: ^Conn, stdin: ^os.File, mode, arg: string) -> string {
 		os.close(err_r)
 		return fmt.tprintf("can't run ssh: %v", perr)
 	}
-	c.p, c.running, c.out, c.errs = p, true, out_r, err_r
+	pr^ = {p, true, out_r, err_r}
 	return ""
 }
 
@@ -219,14 +227,14 @@ start_locked :: proc(cmd: []string, stdin, stdout, stderr: ^os.File) -> (os.Proc
 	return os.process_start({command = cmd, stdin = stdin, stdout = stdout, stderr = stderr})
 }
 
-// Waits for the running ssh; its exit code, and its last line on stderr (or
-// a description of the code) for showing.
-@(private = "file")
-finish :: proc(c: ^Conn) -> (code: int, msg: string) {
+// Waits for `pr`; its exit code, and its last line on stderr (or a
+// description of the code) for showing.
+@(private)
+finish :: proc(c: ^Conn, pr: ^Proc) -> (code: int, msg: string) {
 	sync.mutex_lock(&c.mutex)
-	c.running = false // past this point it may be reaped
+	pr.running = false // past this point it may be reaped
 	sync.mutex_unlock(&c.mutex)
-	state, err := os.process_wait(c.p)
+	state, err := os.process_wait(pr.p)
 	code = state.exit_code if err == nil else -1
 
 	// Only what's there already: a ControlPersist master forked from this
@@ -234,13 +242,13 @@ finish :: proc(c: ^Conn) -> (code: int, msg: string) {
 	buf: [4096]u8
 	n := 0
 	for n < len(buf) {
-		if has, _ := os.pipe_has_data(c.errs); !has do break
-		k, rerr := os.read(c.errs, buf[n:])
+		if has, _ := os.pipe_has_data(pr.errs); !has do break
+		k, rerr := os.read(pr.errs, buf[n:])
 		if k <= 0 || rerr != nil do break
 		n += k
 	}
-	os.close(c.out)
-	os.close(c.errs)
+	os.close(pr.out)
+	os.close(pr.errs)
 	text := strings.trim_space(string(buf[:n]))
 	if i := strings.last_index_byte(text, '\n'); i >= 0 do text = strings.trim_space(text[i + 1:])
 	switch {
@@ -260,15 +268,17 @@ finish :: proc(c: ^Conn) -> (code: int, msg: string) {
 @(private = "file")
 close :: proc(r: ^library.Remote) -> string {
 	c := (^Conn)(r)
-	code, msg := finish(c)
+	code, msg := finish(c, &c.scan)
 	if code == 0 || msg == "" do return ""
 	return msg
 }
 
+// Stops every ssh of the connection: pixe is quitting.
 @(private = "file")
 cancel :: proc(r: ^library.Remote) {
 	c := (^Conn)(r)
 	sync.guard(&c.mutex)
 	c.cancelled = true
-	if c.running do _ = os.process_kill(c.p)
+	for pr in ([]^Proc{&c.scan, &c.thumbs.serve}) do if pr.running do _ = os.process_kill(pr.p)
+	sync.cond_broadcast(&c.thumbs.cond)
 }

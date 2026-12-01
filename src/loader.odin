@@ -132,6 +132,20 @@ loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thum
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
+// Hands over a result made elsewhere (a remote thumbnail that failed or was
+// skipped), as if a worker had finished it. Any thread.
+loader_post :: proc(l: ^Loader, res: Decode_Result) {
+	{
+		sync.guard(&l.mutex)
+		append(&l.done, res)
+	}
+	if l.wake_type != 0 {
+		ev: SDL.Event
+		ev.type = SDL.EventType(l.wake_type)
+		_ = SDL.PushEvent(&ev)
+	}
+}
+
 // Moves finished results into `out`. The caller owns their pixels.
 loader_drain :: proc(l: ^Loader, out: ^[dynamic]Decode_Result) {
 	sync.guard(&l.mutex)
@@ -302,35 +316,16 @@ decode_cached :: proc(l: ^Loader, job: ^Job, path: string, m: cache.Meta, res: ^
 @(private = "file")
 decode_for_cache :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
 	c := l.cache
-	j: decode.Jpeg
-	j, res.err, res.detail = decode.image_open(job.path, c.opts.thumb_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, by_short = true)
+	t: cache.Made_Thumb
+	t, res.err, res.detail = cache.thumb_from_file(job.path, c.opts.thumb_px, c.opts.quality, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return
-	defer decode.jpeg_close(&j)
-	res.src_w, res.src_h = j.src_w, j.src_h
-	res.orientation = j.orientation
-	res.warning, j.warning = j.warning, ""
-	profile := color.lookup(j.icc)
-	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
-
-	full := make([]u8, j.w * j.h * 4)
-	defer delete(full)
-	res.err, res.detail = decode.jpeg_decode(&j, full)
-	if res.err != .None do return
-	color.to_srgb(profile, full)
-
-	small, sw, sh, jpeg, ok := cache.make_thumb(c, full, j.w, j.h)
-	defer {
-		if raw_data(small) != raw_data(full) do delete(small)
-		delete(jpeg)
-	}
-	if ok {
-		_ = cache.thumb_store(c, job.id, {i32(j.src_w), i32(j.src_h), u8(j.orientation)}, jpeg)
-	} else {
-		small, sw, sh = full, j.w, j.h // show it anyway, just don't save it
-	}
-	dst := pixels_create(l, res, sw, sh)
+	defer cache.made_thumb_destroy(&t)
+	res.src_w, res.src_h, res.orientation = int(t.meta.w), int(t.meta.h), int(t.meta.orientation)
+	res.warning, t.warning = t.warning, ""
+	if t.jpeg != nil do _ = cache.thumb_store(c, job.id, t.meta, t.jpeg)
+	dst := pixels_create(l, res, t.w, t.h)
 	if dst == nil do return
-	copy(dst, small[:sw * sh * 4])
+	copy(dst, t.pixels[:t.w * t.h * 4])
 	pixels_done(l, res)
-	res.w, res.h = sw, sh
+	res.w, res.h = t.w, t.h
 }
