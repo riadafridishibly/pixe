@@ -408,6 +408,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.state == .Tracking do cancel_swipe(v)
 		v.view.dragging = false
 		v.grid.tracking = false
+		chrome_release(v)
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
 		grid_leave(v)

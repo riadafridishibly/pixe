@@ -296,11 +296,14 @@ chrome_reset :: proc(v: ^Viewer) {
 	c.moved_at = {}
 }
 
-// Takes scroll events over the open drawer. Returns whether it did.
+// Takes scroll events over the open drawer or adjust panel. Returns whether
+// it did.
 chrome_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) -> bool {
 	c := &v.chrome
-	if v.mode != .Image || c.drawer == 0 || v.gesture != .None || v.state == .Tracking do return false
-	if c.hover != .Drawer && c.hover != .Close do return false
+	if v.mode != .Image || v.gesture != .None || v.state == .Tracking do return false
+	// Over the adjust panel: taken, so the image behind it doesn't zoom or move.
+	if panel_shown(v) && (c.hover == .Panel || c.hover >= .Exposure && c.hover <= .Adjust_Reset) do return true
+	if c.drawer == 0 || c.hover != .Drawer && c.hover != .Close do return false
 	if se.mods & {.Cmd, .Ctrl} != {} do return true
 	// Clay scrolls 10 points per unit.
 	d := [2]f32{se.dx, se.dy} if se.precise else [2]f32{se.dx, se.dy} * WHEEL_LINE
@@ -493,7 +496,6 @@ layout_info_button :: proc(v: ^Viewer) {
 
 // Whether the current image is shown from a RAW file that can be developed
 // here (not one on another machine, #57).
-@(private = "file")
 shows_raw :: proc(v: ^Viewer) -> bool {
 	if v.n == 0 do return false
 	id := id_at(v, v.cur)
@@ -511,6 +513,8 @@ panel_shown :: proc(v: ^Viewer) -> bool {
 set_adjust :: proc(v: ^Viewer, a: decode.Adjustments) {
 	if a == v.adjust do return
 	v.adjust = a
+	// A develop that failed gets one more try with the new settings.
+	if s, ok := &v.slots[id_at(v, v.cur)]; ok && s.full == .Failed do s.full = .Done if s.full_tex.handle != nil else .None
 	request_full_size(v)
 	v.dirty = true
 }

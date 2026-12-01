@@ -45,7 +45,10 @@ copy_image :: proc(v: ^Viewer) {
 	path, _ := source_of(v, id)
 	s, ok := v.slots[id]
 	job := new(Copy_Job)
-	job^ = {path = path, develop = ok && s.developed, adjust = s.adjust, turns = v.view.turns, wake_type = v.loader.wake_type}
+	// As shown, or with the develop settings when its develop hasn't arrived.
+	develop := ok && (s.developed || v.adjust != {} && shows_raw(v))
+	adjust := s.adjust if s.developed else v.adjust
+	job^ = {path = path, develop = develop, adjust = adjust, turns = v.view.turns, wake_type = v.loader.wake_type}
 	v.chrome.copy_job = job
 	v.dirty = true
 	thread.create_and_start_with_poly_data(job, copy_worker, self_cleanup = true)
