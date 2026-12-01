@@ -27,6 +27,8 @@ foreign imageio {
 	CGImageSourceCopyPropertiesAtIndex :: proc(src: Image_Source, index: c.size_t, options: CF.DictionaryRef) -> CF.DictionaryRef ---
 	CGImageSourceCreateImageAtIndex :: proc(src: Image_Source, index: c.size_t, options: CF.DictionaryRef) -> CG.ImageRef ---
 	CGImageSourceCreateThumbnailAtIndex :: proc(src: Image_Source, index: c.size_t, options: CF.DictionaryRef) -> CG.ImageRef ---
+	// A HEIF's primary image need not be its first; 0 for other formats.
+	CGImageSourceGetPrimaryImageIndex :: proc(src: Image_Source) -> c.size_t ---
 
 	kCGImageSourceCreateThumbnailFromImageAlways: CF.StringRef
 	kCGImageSourceThumbnailMaxPixelSize: CF.StringRef
@@ -59,14 +61,16 @@ imageio_open_data :: proc(data: []u8, format: Format, max_px := 0, limit_px := 0
 		return {}, .Header, ""
 	}
 	defer CF.Release(CF.TypeRef(src))
-	hdr, ok := source_header(src)
+	index := CGImageSourceGetPrimaryImageIndex(src)
+	hdr, ok := source_header(src, index)
 	if !ok {
 		image_close(&img)
 		return {}, .Header, ""
 	}
 	img.src_w, img.src_h, img.orientation = hdr.w, hdr.h, hdr.orientation
 	img.w, img.h = fit_size(img.src_w, img.src_h, max_px, limit_px, by_short)
-	if img.w * img.h > MAX_PIXELS {
+	// The full size, as ImageIO may decode it even for a thumbnail.
+	if img.src_w * img.src_h > MAX_PIXELS {
 		image_close(&img)
 		return {}, .Too_Large, ""
 	}
@@ -78,11 +82,11 @@ imageio_open_data :: proc(data: []u8, format: Format, max_px := 0, limit_px := 0
 		keys := [2]rawptr{rawptr(kCGImageSourceCreateThumbnailFromImageAlways), rawptr(kCGImageSourceThumbnailMaxPixelSize)}
 		values := [2]rawptr{rawptr(CF.kBooleanTrue), rawptr(n)}
 		opts := CF.DictionaryCreate(nil, &keys[0], &values[0], len(keys), &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
-		cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts)
+		cg = CGImageSourceCreateThumbnailAtIndex(src, index, opts)
 		CF.Release(CF.TypeRef(opts))
 		CF.Release(CF.TypeRef(n))
 	} else {
-		cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+		cg = CGImageSourceCreateImageAtIndex(src, index, nil)
 	}
 	if cg == nil {
 		image_close(&img)
@@ -162,12 +166,12 @@ imageio_header :: proc(path: string) -> (hdr: Header, ok: bool) {
 	src := CGImageSourceCreateWithURL(url, nil)
 	if src == nil do return
 	defer CF.Release(CF.TypeRef(src))
-	return source_header(src)
+	return source_header(src, CGImageSourceGetPrimaryImageIndex(src))
 }
 
 @(private = "file")
-source_header :: proc(src: Image_Source) -> (hdr: Header, ok: bool) {
-	props := CGImageSourceCopyPropertiesAtIndex(src, 0, nil)
+source_header :: proc(src: Image_Source, index: c.size_t) -> (hdr: Header, ok: bool) {
+	props := CGImageSourceCopyPropertiesAtIndex(src, index, nil)
 	if props == nil do return
 	defer CF.Release(CF.TypeRef(props))
 	hdr = {dict_int(props, kCGImagePropertyPixelWidth), dict_int(props, kCGImagePropertyPixelHeight), dict_int(props, kCGImagePropertyOrientation)}
