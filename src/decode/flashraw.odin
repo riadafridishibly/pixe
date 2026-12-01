@@ -92,12 +92,34 @@ Developed :: struct {
 	pixels: []u8,
 }
 
+// flashraw_white_balance.
+White_Balance :: enum i32 {
+	As_Shot  = 0,
+	Auto     = 1,
+	Daylight = 2,
+}
+
+// flashraw_highlights.
+Highlights :: enum i32 {
+	Clip        = 0,
+	Neutral     = 1,
+	Blend       = 2,
+	Reconstruct = 3,
+}
+
+// Changes to a develop for viewing. The zero value is flashraw's defaults.
+Adjustments :: struct {
+	exposure:      f32, // EV, on top of the camera's baseline
+	white_balance: White_Balance,
+	highlights:    Highlights,
+}
+
 // Demosaics and color-converts a RAW file's sensor data with flashraw's
-// defaults (as-shot white balance, its standard tone curve), cropped to the
-// camera's default crop. Uses all cores. Fails with .Too_Large when the
-// longer side would exceed `limit_px` (0 = no limit). `detail` is as for
-// jpeg_open.
-raw_develop :: proc(path: string, limit_px := 0) -> (d: Developed, err: Error, detail: string) {
+// defaults (as-shot white balance, its standard tone curve) changed by
+// `adjust`, cropped to the camera's default crop. Uses all cores. Fails with
+// .Too_Large when the longer side would exceed `limit_px` (0 = no limit).
+// `detail` is as for jpeg_open.
+raw_develop :: proc(path: string, limit_px := 0, adjust := Adjustments{}) -> (d: Developed, err: Error, detail: string) {
 	// Read rather than memory-mapped (flashraw_open_path), so a file on a
 	// drive that goes away is a read error instead of a crash.
 	data, rerr := os.read_entire_file(path, context.allocator)
@@ -116,6 +138,9 @@ raw_develop :: proc(path: string, limit_px := 0) -> (d: Developed, err: Error, d
 	flashraw_decode_options_init(&o)
 	o.output = FR_OUTPUT_RGBA8
 	o.max_dimension = u32(limit_px)
+	o.exposure = adjust.exposure
+	o.white_balance = i32(adjust.white_balance)
+	o.highlights = i32(adjust.highlights)
 	frame: rawptr
 	if st := flashraw_decode(file, &o, &frame); st != FR_OK {
 		return {}, fr_error(st), fr_detail()

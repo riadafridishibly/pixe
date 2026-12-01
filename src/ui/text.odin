@@ -40,6 +40,8 @@ Icon :: enum rune {
 	Copy         = 0xe09e,
 	Check        = 0xe06c,
 	Folder       = 0xe0d7,
+	Sliders      = 0xe29a,
+	Reset        = 0xe148,
 }
 
 @(private = "file")

@@ -50,6 +50,7 @@ Slot :: struct {
 	raw:              bool, // shows the RAW file: its preview, then maybe developed
 	developed:        bool, // full_tex is the developed RAW (sRGB), not a full-size JPEG
 	developing:       bool, // the full-size request is a develop (status for the switch)
+	adjust:           decode.Adjustments, // full_tex's, when developed
 	err:              decode.Error,
 	detail:           string, // owned
 	exif:             decode.Exif, // camera details, of the file shown (the RAW's for a pair in RAW mode)
@@ -127,6 +128,7 @@ Viewer :: struct {
 	slots:         map[int]Slot, // by entry id
 	requested:     map[int]bool, // by entry id: whether the request is for the RAW file
 	raw_mode:      bool, // the JPEG | RAW switch: show RAW+JPEG pairs by their RAW file
+	adjust:        decode.Adjustments, // applied to every RAW developed, for this session
 	warned:        map[int]bool, // entry ids whose decode warning was logged
 	title_at:      time.Tick,
 	loader:        Loader,
@@ -416,9 +418,9 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE:
-			// Back, never quit: the drawer closes first, then the grid.
+			// Back, never quit: the drawer or panel closes first, then the grid.
 			if v.chrome.info_open do chrome_toggle_info(v)
-			else if can_show_grid(v) do enter_grid(v)
+			else if !chrome_close_panel(v) && can_show_grid(v) do enter_grid(v)
 		case .Q:
 			if !can_show_grid(v) do return false
 			enter_grid(v)
@@ -478,7 +480,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		}
 	case .MOUSE_BUTTON_UP:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Up, x = f32(ev.button.button)})
-		if ev.button.button == SDL.BUTTON_LEFT do v.view.dragging = false
+		if ev.button.button == SDL.BUTTON_LEFT {
+			v.view.dragging = false
+			chrome_release(v)
+		}
 	case .MOUSE_MOTION:
 		chrome_motion(v, ev.motion.x, ev.motion.y)
 		grid_motion(v, ev.motion.x, ev.motion.y)
@@ -752,6 +757,7 @@ add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	s.full = .Done
 	s.developed, s.developing = r.develop, false
 	if r.develop {
+		s.adjust = r.adjust
 		s.full_orientation = r.orientation
 		s.full_aspect = f32(r.w) / f32(r.h)
 		s.full_w, s.full_h = r.w, r.h
@@ -759,7 +765,10 @@ add_full_size :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 		s.full_orientation, s.full_aspect = s.orientation, s.aspect
 		s.full_w, s.full_h = r.src_w, r.src_h
 	}
-	if r.id == id_at(v, v.cur) do view_content_changed(v)
+	if r.id == id_at(v, v.cur) {
+		view_content_changed(v)
+		request_full_size(v) // the adjustments changed while it was developed
+	}
 	v.dirty = true
 	if v.opts.stats {
 		fmt.eprintfln("decode %6.1f ms  upload %5.1f ms  %dx%d  [%+d] %s %s",

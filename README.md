@@ -145,6 +145,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `0` / `1` | Fit to window / actual pixels |
 | `r` / `R` | Rotate 90° clockwise / counter-clockwise |
 | `Tab`, click the switch | RAW+JPEG pairs: show the JPEG or the developed RAW. Starts on JPEG, unless a RAW file was opened on its own, and holds while moving between images. A lone RAW file is developed once it is shown larger than its preview (at fit, when the preview is smaller than the window), or always while the switch is on RAW |
+| Click the sliders button | RAW files: change how they are developed, for viewing only. Exposure (−3 to +3 EV, developed again while you drag), white balance (as shot, auto, daylight) and highlights (clip, blend, rebuild). The settings apply to every RAW file until reset or quit, and nothing is written to the files. `Esc` closes the panel |
 | `→` `l` / `←` `h` | Next / previous image; pan when zoomed |
 | `↑` `k` / `↓` `j` | Pan when zoomed |
 | `Space` / `Backspace` | Next / previous image |

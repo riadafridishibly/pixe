@@ -34,6 +34,7 @@ Decode_Result :: struct {
 	max_px:        int, // as requested
 	raw:           bool, // as requested: read from the RAW file of a RAW+JPEG pair (or a lone RAW)
 	develop:       bool, // as requested: developed from the sensor data, not the embedded preview
+	adjust:        decode.Adjustments, // as requested, for a develop
 	staging:       gfx.Staging, // set when the loader has a device
 	pixels:        []u8, // set otherwise
 	decode_ms:     f64,
@@ -96,6 +97,7 @@ Job :: struct {
 	disk:       bool,
 	raw:        bool,
 	develop:    bool,
+	adjust:     decode.Adjustments,
 	cache_only: Cache_Only,
 	data:       []u8, // owned: a preview from another machine to decode instead of `path`
 	meta:       cache.Meta, // its original's size and orientation
@@ -135,12 +137,12 @@ loader_destroy :: proc(l: ^Loader) {
 // thumbnail range instead of the distance from the center. A `disk`
 // thumbnail is read from the disk cache, or made at its stored size and
 // saved there; max_px is then only echoed back in the result. `develop`
-// develops a RAW file's sensor data at full size (max_px is ignored); `raw`
-// is only echoed back. `cache_only` is for a disk thumbnail of another
+// develops a RAW file's sensor data at full size (max_px is ignored) with
+// `adjust`; `raw` is only echoed back. `cache_only` is for a disk thumbnail of another
 // machine's image.
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false, cache_only := Cache_Only.No) {
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false, adjust := decode.Adjustments{}, cache_only := Cache_Only.No) {
 	job := new(Job)
-	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop, cache_only = cache_only}
+	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop, adjust = adjust, cache_only = cache_only}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -186,7 +188,7 @@ run_job :: proc(task: thread.Task) {
 
 	res: Decode_Result
 	if is_stale(l, job) {
-		res = {id = job.id, skipped = true, full = is_full(job), thumb = job.thumb, disk = job.disk, max_px = job.max_px, raw = job.raw, develop = job.develop}
+		res = {id = job.id, skipped = true, full = is_full(job), thumb = job.thumb, disk = job.disk, max_px = job.max_px, raw = job.raw, develop = job.develop, adjust = job.adjust}
 	} else {
 		t0 := time.tick_now()
 		res = decode_job(l, job)
@@ -228,6 +230,7 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 	res.max_px = job.max_px
 	res.raw = job.raw
 	res.develop = job.develop
+	res.adjust = job.adjust
 	if job.develop {
 		develop_job(l, job, &res)
 		return
@@ -289,7 +292,7 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 @(private = "file")
 develop_job :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
 	d: decode.Developed
-	d, res.err, res.detail = decode.raw_develop(job.path, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
+	d, res.err, res.detail = decode.raw_develop(job.path, gfx.MAX_TEXTURE_PX if l.device != nil else 0, job.adjust)
 	if res.err != .None do return
 	defer decode.developed_free(&d)
 	res.w, res.h, res.src_w, res.src_h = d.w, d.h, d.w, d.h
