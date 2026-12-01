@@ -106,7 +106,8 @@ header_worker :: proc(h: ^Headers) {
 		for p in c * HEADER_CHUNK ..< min((c + 1) * HEADER_CHUNK, n) {
 			if sync.atomic_load(&h.quitting) do return
 			id := int(h.list.order[p])
-			if h.cache != nil && h.cache.known[id] {
+			// Remote images get no header reads yet (#57).
+			if h.cache != nil && h.cache.known[id] || library.is_remote(h.list, id) {
 				skipped += 1
 				continue
 			}

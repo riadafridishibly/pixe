@@ -6,12 +6,14 @@ import "core:math"
 import "core:slice"
 import "core:time"
 import "anim"
+import "cache"
 import "color"
 import "decode"
 import "feed"
 import "gfx"
 import "library"
 import "platform"
+import "remote"
 import "ui"
 import SDL "vendor:sdl3"
 
@@ -199,7 +201,7 @@ enter_image :: proc(v: ^Viewer, pos: int) {
 	g.animating, g.coasting, g.tracking = false, false, false
 	// Queued thumbnails would hold up the image's own decode.
 	g.lo, g.hi = 0, -1
-	loader_set_thumb_range(&v.loader, g.lo, g.hi)
+	set_thumb_range(v, g.lo, g.hi)
 	// Make room for full-size images. The rows on screen stay, since the grid
 	// comes back to them unless another image is selected meanwhile.
 	keep_lo, keep_end := 0, 0
@@ -564,12 +566,19 @@ thumb_px :: proc(v: ^Viewer) -> int {
 	return int(math.ceil(v.grid.row_height * (v.pix_w / v.pts_w) * THUMB_OVERSAMPLE))
 }
 
+// Thumbnails outside cells lo ..= hi are no longer wanted, locally or from
+// another machine.
+set_thumb_range :: proc(v: ^Viewer, lo, hi: int) {
+	loader_set_thumb_range(&v.loader, lo, hi)
+	for r in v.opts.remotes do remote.set_thumb_range((^remote.Conn)(r), lo, hi)
+}
+
 // Forgets the wanted range and drops queued thumbnails, for when cells
 // start showing other images.
 reset_thumb_range :: proc(v: ^Viewer) {
 	g := &v.grid
 	g.lo, g.hi = 0, -1
-	loader_set_thumb_range(&v.loader, g.lo, g.hi)
+	set_thumb_range(v, g.lo, g.hi)
 	g.refresh = true
 }
 
@@ -586,7 +595,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	hi := end - 1
 	if lo != g.lo || hi != g.hi {
 		g.lo, g.hi = lo, hi
-		loader_set_thumb_range(&v.loader, lo, hi)
+		set_thumb_range(v, lo, hi)
 		g.tick += 1
 		for c in lo ..= hi {
 			if t, ok := &g.thumbs[cell_id(v, c)]; ok do t.seen = g.tick
@@ -607,8 +616,28 @@ refresh_thumbs :: proc(v: ^Viewer) {
 		id := cell_id(v, c)
 		if asked, ok := g.requested[id]; ok && f32(px) <= f32(asked) * THUMB_REDECODE do return
 		if t, ok := g.thumbs[id]; ok && (t.err != .None || f32(px) <= f32(t.max_px) * THUMB_REDECODE) do return
+		px, disk := px, disk
+		cache_only := Cache_Only.No
+		if r := library.remote_of(v.list, id); r != nil {
+			// Only at the stored size, through the disk cache: a miss is
+			// made on the host, then read from the cache like a hit.
+			if v.cache == nil {
+				// Nowhere to put them; said once at launch.
+				g.thumbs[id] = {err = .Read, max_px = px}
+				v.dirty = true
+				return
+			}
+			px, disk, cache_only = int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE), true, .Retry
+			if asked, ok := g.requested[id]; ok && asked == px do return
+			if t, ok := g.thumbs[id]; ok && (t.err != .None || t.max_px >= px) do return
+			if _, _, cached := cache.thumb_lookup(v.cache, id, context.temp_allocator); !cached {
+				g.requested[id] = px
+				remote.request_thumb((^remote.Conn)(r), id, c, px, path_of(v, id, context.temp_allocator))
+				return
+			}
+		}
 		g.requested[id] = px
-		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk)
+		loader_request(&v.loader, path_of(v, id), id, c, px, thumb = true, disk = disk, cache_only = cache_only)
 	}
 	for p in vis_lo ..< vis_end do want(v, p, px, disk)
 	for p in vis_end ..= hi do want(v, p, px, disk)

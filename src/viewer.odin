@@ -14,6 +14,7 @@ import "decode"
 import "gfx"
 import "library"
 import "platform"
+import "remote"
 import "ui"
 import SDL "vendor:sdl3"
 
@@ -163,7 +164,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	view_reset(&v)
 	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
-	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads)
+	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads, opts.remotes[:])
 	defer library.scan_destroy(&v.scan)
 	v.scanning = true
 	// A single image opens in image mode; folders and lists in the grid.
@@ -228,6 +229,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		})
 	}
 	defer cache.close(v.cache) // after the loader and header pass, which write to it
+	if v.cache == nil && len(opts.remotes) > 0 {
+		log.warn("folders on other machines show no thumbnails without the disk cache; images still open")
+	}
 
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	v.loader.cache = v.cache
@@ -238,6 +242,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		for &r in v.results do result_destroy(&v.loader, &r)
 	}
 	defer headers_stop(&v.headers) // before the scan's list is freed
+	for r in opts.remotes do remote.session_init((^remote.Conn)(r), v.cache, remote_done, rawptr(&v))
+	// Before the loader and the cache: the sessions hand results to both.
+	defer for r in opts.remotes do remote.stop_session((^remote.Conn)(r))
 
 	update_size(&v)
 	if v.mode == .Image do refresh_neighbors(&v)
@@ -316,6 +323,25 @@ is_animating :: proc(v: ^Viewer) -> bool {
 		v.grid.animating || v.grid.coasting || chrome_animating(v)
 }
 
+// A remote thumbnail or preview is over (remote.Done). A thumbnail in the
+// disk cache is read from there like any cached one; a preview is decoded
+// from its bytes like a local image.
+remote_done :: proc(data: rawptr, r: ^remote.Result) {
+	v := (^Viewer)(data)
+	if r.err == .None && !r.skipped {
+		if r.preview {
+			loader_request_data(&v.loader, r.jpeg, r.meta, r.id, r.pos, r.px, r.raw)
+		} else {
+			loader_request(&v.loader, path_of(v, r.id), r.id, r.pos, r.px, thumb = true, disk = true, cache_only = .Fail)
+		}
+		return
+	}
+	loader_post(&v.loader, {
+		id = r.id, err = r.err, detail = strings.clone(r.detail), max_px = r.px, raw = r.raw, skipped = r.skipped,
+		thumb = !r.preview, disk = !r.preview,
+	})
+}
+
 // Switches to the sorted list once the walk is over.
 @(private = "file")
 poll_scan :: proc(v: ^Viewer) {
@@ -331,6 +357,7 @@ poll_scan :: proc(v: ^Viewer) {
 		return
 	}
 	library.scan_wait(&v.scan)
+	for e in library.scan_progress(&v.scan).remote_errors do log.error(e)
 	v.scanning = false
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
@@ -593,6 +620,7 @@ go :: proc(v: ^Viewer, dir: int) {
 refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
+	for r in v.opts.remotes do remote.set_preview_center((^remote.Conn)(r), v.cur, v.n, KEEP_RADIUS)
 	headers_set_center(&v.headers, v.cur)
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
@@ -605,6 +633,13 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		// Before the scan ends, positions aren't final: the image's place in
 		// the sorted list may be far from 0, and the job mustn't be dropped.
 		path, raw := source_of(v, id)
+		// While scanning there's no list yet (one local file is open).
+		if r := library.remote_of(v.list, id) if !v.scanning else nil; r != nil {
+			// Made on the host at screen size (#57).
+			remote.request_preview((^remote.Conn)(r), id, pos, v.display_px, raw, path)
+			delete(path)
+			continue
+		}
 		loader_request(&v.loader, path, id, -1 if v.scanning else pos, v.display_px, raw = raw)
 	}
 	far := make([dynamic]int, context.temp_allocator)

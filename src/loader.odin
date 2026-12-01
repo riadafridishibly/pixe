@@ -77,17 +77,28 @@ Loader :: struct {
 	thumb_hi:  int,
 }
 
+// Whether a disk thumbnail may be made from the original here. A thumbnail
+// of another machine's image (#57) can only be read from the disk cache.
+Cache_Only :: enum u8 {
+	No,
+	Retry, // found in the cache by the grid: if it's gone or unreadable, skip it, so the grid asks the host again
+	Fail, // just stored from the host: if it can't be read back, fail
+}
+
 @(private = "file")
 Job :: struct {
-	loader:  ^Loader,
-	path:    string, // owned
-	id:      int,
-	pos:     int,
-	max_px:  int,
-	thumb:   bool,
-	disk:    bool,
-	raw:     bool,
-	develop: bool,
+	loader:     ^Loader,
+	path:       string, // owned
+	id:         int,
+	pos:        int,
+	max_px:     int,
+	thumb:      bool,
+	disk:       bool,
+	raw:        bool,
+	develop:    bool,
+	cache_only: Cache_Only,
+	data:       []u8, // owned: a preview from another machine to decode instead of `path`
+	meta:       cache.Meta, // its original's size and orientation
 }
 
 loader_init :: proc(l: ^Loader, threads: int, wake_type: u32 = 0, device: ^SDL.GPUDevice = nil) {
@@ -125,11 +136,35 @@ loader_destroy :: proc(l: ^Loader) {
 // thumbnail is read from the disk cache, or made at its stored size and
 // saved there; max_px is then only echoed back in the result. `develop`
 // develops a RAW file's sensor data at full size (max_px is ignored); `raw`
-// is only echoed back.
-loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false) {
+// is only echoed back. `cache_only` is for a disk thumbnail of another
+// machine's image.
+loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false, cache_only := Cache_Only.No) {
 	job := new(Job)
-	job^ = {l, path, id, pos, max_px, thumb, disk && l.cache != nil, raw, develop}
+	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop, cache_only = cache_only}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
+}
+
+// Queues a display-size decode of a preview made on another machine (#57):
+// sRGB JPEG bytes, which the loader takes over (context.allocator), for an
+// original of meta's size and orientation. `raw` is only echoed back.
+loader_request_data :: proc(l: ^Loader, data: []u8, meta: cache.Meta, id, pos: int, max_px: int, raw := false) {
+	job := new(Job)
+	job^ = {loader = l, id = id, pos = pos, max_px = max_px, raw = raw, data = data, meta = meta}
+	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
+}
+
+// Hands over a result made elsewhere (a remote thumbnail or preview that
+// failed or was skipped), as if a worker had finished it. Any thread.
+loader_post :: proc(l: ^Loader, res: Decode_Result) {
+	{
+		sync.guard(&l.mutex)
+		append(&l.done, res)
+	}
+	if l.wake_type != 0 {
+		ev: SDL.Event
+		ev.type = SDL.EventType(l.wake_type)
+		_ = SDL.PushEvent(&ev)
+	}
 }
 
 // Moves finished results into `out`. The caller owns their pixels.
@@ -144,6 +179,7 @@ run_job :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
 	defer {
 		delete(job.path, task.allocator)
+		delete(job.data, task.allocator)
 		free(job, task.allocator)
 	}
 	l := job.loader
@@ -201,18 +237,32 @@ decode_job :: proc(l: ^Loader, job: ^Job) -> (res: Decode_Result) {
 			if decode_cached(l, job, path, m, &res) do return
 			cache.thumb_forget(l.cache, job.id)
 		}
-		decode_for_cache(l, job, &res)
+		switch job.cache_only {
+		case .No:
+			decode_for_cache(l, job, &res)
+		case .Retry:
+			res.skipped = true
+		case .Fail:
+			res.err, res.detail = .Read, strings.clone("couldn't read the thumbnail back from the disk cache")
+		}
 		return
 	}
 	// Camera details for the info drawer, once per image: not for
 	// thumbnails or the full-size decode that may follow.
 	j: decode.Jpeg
-	j, res.err, res.detail = decode.image_open(job.path, job.max_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, exif = !job.thumb && !res.full)
+	limit := gfx.MAX_TEXTURE_PX if l.device != nil else 0
+	if job.data != nil {
+		j, res.err, res.detail = decode.jpeg_open_data(job.data, job.max_px, limit)
+		job.data = nil // the Jpeg has it, even on failure
+	} else {
+		j, res.err, res.detail = decode.image_open(job.path, job.max_px, limit, exif = !job.thumb && !res.full)
+	}
 	if res.err != .None do return
 	defer decode.jpeg_close(&j)
 	res.exif, res.has_exif = j.exif, j.has_exif
 	res.w, res.h, res.src_w, res.src_h = j.w, j.h, j.src_w, j.src_h
 	res.orientation = j.orientation
+	if job.meta.w > 0 do res.src_w, res.src_h, res.orientation = int(job.meta.w), int(job.meta.h), int(job.meta.orientation)
 	res.warning, j.warning = j.warning, ""
 	profile := color.lookup(j.icc)
 	res.transform = profile.gpu
@@ -302,35 +352,16 @@ decode_cached :: proc(l: ^Loader, job: ^Job, path: string, m: cache.Meta, res: ^
 @(private = "file")
 decode_for_cache :: proc(l: ^Loader, job: ^Job, res: ^Decode_Result) {
 	c := l.cache
-	j: decode.Jpeg
-	j, res.err, res.detail = decode.image_open(job.path, c.opts.thumb_px, gfx.MAX_TEXTURE_PX if l.device != nil else 0, by_short = true)
+	t: cache.Made_Thumb
+	t, res.err, res.detail = cache.thumb_from_file(job.path, c.opts.thumb_px, c.opts.quality, gfx.MAX_TEXTURE_PX if l.device != nil else 0)
 	if res.err != .None do return
-	defer decode.jpeg_close(&j)
-	res.src_w, res.src_h = j.src_w, j.src_h
-	res.orientation = j.orientation
-	res.warning, j.warning = j.warning, ""
-	profile := color.lookup(j.icc)
-	if msg := color.warning(profile.status); msg != "" && res.warning == "" do res.warning = strings.clone(msg)
-
-	full := make([]u8, j.w * j.h * 4)
-	defer delete(full)
-	res.err, res.detail = decode.jpeg_decode(&j, full)
-	if res.err != .None do return
-	color.to_srgb(profile, full)
-
-	small, sw, sh, jpeg, ok := cache.make_thumb(c, full, j.w, j.h)
-	defer {
-		if raw_data(small) != raw_data(full) do delete(small)
-		delete(jpeg)
-	}
-	if ok {
-		_ = cache.thumb_store(c, job.id, {i32(j.src_w), i32(j.src_h), u8(j.orientation)}, jpeg)
-	} else {
-		small, sw, sh = full, j.w, j.h // show it anyway, just don't save it
-	}
-	dst := pixels_create(l, res, sw, sh)
+	defer cache.made_thumb_destroy(&t)
+	res.src_w, res.src_h, res.orientation = int(t.meta.w), int(t.meta.h), int(t.meta.orientation)
+	res.warning, t.warning = t.warning, ""
+	if t.jpeg != nil do _ = cache.thumb_store(c, job.id, t.meta, t.jpeg)
+	dst := pixels_create(l, res, t.w, t.h)
 	if dst == nil do return
-	copy(dst, small[:sw * sh * 4])
+	copy(dst, t.pixels[:t.w * t.h * 4])
 	pixels_done(l, res)
-	res.w, res.h = sw, sh
+	res.w, res.h = t.w, t.h
 }

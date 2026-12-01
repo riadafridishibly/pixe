@@ -21,7 +21,7 @@ JPEG is supported, and RAW files: DNG, ARW, CR2, NEF and NRW. The grid shows a R
 Pixe needs a Mac with Metal (any Mac from the last decade) and [Homebrew](https://brew.sh).
 
 ```bash
-brew install odin sdl3 jpeg-turbo little-cms2
+brew install odin sdl3 jpeg-turbo little-cms2 zig cmake nasm
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, if you don't have it
 git clone https://github.com/riadafridishibly/pixe.git
 cd pixe
@@ -62,7 +62,7 @@ Not usable yet. On Linux only `--bench-thumbs` works: point `PIXE_PREFIX` at a p
 ## Usage
 
 ```
-pixe [options] <dir | image.jpg | images...>
+pixe [options] <dir | image.jpg | images... | [user@]host:dir>
 ```
 
 ```bash
@@ -70,9 +70,20 @@ pixe ~/Pictures/trip            # browse a folder in the grid
 pixe photo.jpg                  # open one image; its folder loads behind it
 pixe --folders ~/Pictures       # group the grid by folder, with a header per folder
 pixe --folder-view ~/Pictures   # browse one folder at a time, subfolders as tiles
+pixe me@server:Pictures         # a folder on another machine, over ssh
 ```
 
 The window opens right away and shows progress while folders are read. Folders are scanned recursively. Hidden files and folders are skipped, and symlinks to folders are not followed.
+
+### Remote folders
+
+`host:dir` lists a folder on a Linux machine (x86-64 or ARM64) over `ssh`, so your `~/.ssh/config`, keys and agent apply. A relative `dir` starts in your home folder there. Pixe copies a small helper, `pixe-remote`, to `~/.cache/pixe` on the host. The helper walks the folder there, which takes about as long as a local scan, and makes the grid's thumbnails there too, so only small thumbnail files cross the network, about 40 KB each. They go into the local disk cache, so a folder you've seen opens from the cache next time. One connection per host is kept open for ten minutes after pixe quits.
+
+In image mode the helper sends a copy of each image sized to your screen, about 0.5–2 MB, for the image shown and three on each side. These aren't kept, so they are sent again on the next visit. A RAW file shows through its embedded preview.
+
+This is early ([#57](https://github.com/riadafridishibly/pixe/issues/57)): zooming in doesn't go past that screen-sized copy, and the info drawer has no camera details for remote images.
+
+The helper is built with zig, and the C libraries it links (libjpeg-turbo, lcms2) with cmake, from source releases `build.sh` downloads once and checks against pinned SHA-256 hashes. nasm gives the x86-64 build its SIMD JPEG decoding. A pixe built without zig can't open remote folders.
 
 ### Options
 

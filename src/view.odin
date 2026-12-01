@@ -5,6 +5,7 @@ import "core:math"
 import "core:time"
 import "anim"
 import "gfx"
+import "library"
 import "platform"
 import SDL "vendor:sdl3"
 
@@ -368,9 +369,10 @@ request_full_size :: proc(v: ^Viewer) {
 		have := max(s.tex.w, s.tex.h)
 		if have >= max(s.src_w, s.src_h) || drawn <= f32(have) do return
 	}
+	id := id_at(v, v.cur)
+	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines yet (#57)
 	s.full = .Requested
 	s.developing = develop
-	id := id_at(v, v.cur)
 	// The file the slot shows, which the switch may have just moved away from.
 	loader_request(&v.loader, file_of(v, id, s.raw), id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop)
 }

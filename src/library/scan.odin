@@ -30,6 +30,10 @@ Scanner :: struct {
 	args:        Arg_Node, // the root folder
 	args_arena:  virtual.Arena, // the nodes, their maps and keys, and image_args paths
 	image_args:  [dynamic]Image_Arg, // added once the walk is over
+	remotes:     []^Remote, // the caller's; each is read on a thread of its own
+	// pixe-remote's: when set, gets each folder with images instead of the
+	// list. Called from the workers without the mutex held.
+	on_folder:   proc(dir: string, names: []Found),
 
 	mutex:       sync.Mutex,
 	cond:        sync.Cond,
@@ -74,7 +78,6 @@ Arg_Node :: struct {
 }
 
 // An image found in a folder; the names are in the temp allocator.
-@(private)
 Found :: struct {
 	name: string,
 	twin: string, // see Entry
@@ -105,14 +108,17 @@ Progress :: struct {
 	sorting, done:               bool,
 	seconds:                     f64,
 	sort_ms:                     f64, // once done
+	remote_errors:               [dynamic]string, // "host: why"
 }
 
 // Starts walking `args`: folders (recursively unless told otherwise) and
 // image files. A single image argument scans just its folder, and that image
 // is available as `start_id` right away. `threads` 0 means one per core, up
-// to MAX_SCAN_THREADS.
-scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 0) {
+// to MAX_SCAN_THREADS. `remotes` are folders on other machines; they must
+// outlive the scanner.
+scan_start :: proc(s: ^Scanner, args: []string, recursive: bool, threads := 0, remotes: []^Remote = nil) {
 	list_init(&s.list)
+	s.remotes = remotes
 	s.start_id = -1
 	s.started = time.tick_now()
 	s.threads = threads if threads > 0 else clamp(os.get_processor_core_count(), 1, MAX_SCAN_THREADS)
@@ -223,6 +229,7 @@ scan_wait :: proc(s: ^Scanner) {
 
 scan_destroy :: proc(s: ^Scanner) {
 	sync.atomic_store(&s.cancel, true)
+	for r in s.remotes do r.cancel(r)
 	if s.coordinator != nil {
 		sync.mutex_lock(&s.mutex)
 		sync.cond_broadcast(&s.cond)
@@ -252,6 +259,11 @@ scan_progress :: proc(s: ^Scanner, allocator := context.temp_allocator) -> (p: P
 	p.sorting = sync.atomic_load(&s.sorting)
 	p.done = sync.atomic_load(&s.done)
 	if p.done do p.sort_ms = s.sort_ms
+	for r in s.remotes {
+		if r.err == "" do continue
+		if p.remote_errors == nil do p.remote_errors = make([dynamic]string, allocator)
+		append(&p.remote_errors, strings.concatenate({r.host, ": ", r.err}, allocator))
+	}
 	end := s.finished if p.done else time.tick_now()
 	p.seconds = time.duration_seconds(time.tick_diff(s.started, end))
 	return
@@ -348,9 +360,10 @@ is_volume_root :: proc(d: string) -> bool {
 
 @(private = "file")
 coordinate :: proc(s: ^Scanner) {
-	workers := make([]^thread.Thread, s.threads)
+	workers := make([]^thread.Thread, s.threads + len(s.remotes))
 	defer delete(workers)
-	for &w in workers do w = thread.create_and_start_with_poly_data(s, work)
+	for &w in workers[:s.threads] do w = thread.create_and_start_with_poly_data(s, work)
+	for r, i in s.remotes do workers[s.threads + i] = thread.create_and_start_with_poly_data2(s, r, read_remote)
 	for w in workers {
 		thread.join(w)
 		thread.destroy(w)
@@ -412,6 +425,10 @@ work :: proc(s: ^Scanner) {
 				mark_listed(s, job.node, n.name)
 				if n.twin != "" do mark_listed(s, job.node, n.twin)
 			}
+		}
+		if s.on_folder != nil && len(names) > 0 {
+			s.on_folder(job.path, names[:])
+			clear(&names)
 		}
 
 		sync.mutex_lock(&s.mutex)
