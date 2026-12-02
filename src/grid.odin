@@ -799,6 +799,7 @@ render_grid :: proc(v: ^Viewer) {
 		}
 	}
 	layout_paths(v)
+	layout_palette(v)
 
 	ui.flush(&v.text, &v.r)
 	defer gfx.frame_end(&v.r)

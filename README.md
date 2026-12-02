@@ -157,6 +157,10 @@ Image sizes and thumbnails are cached on disk between launches:
 
 The buttons show when the mouse moves and fade after it rests for two seconds.
 
+### Command palette
+
+`Cmd` + `P` (or `Ctrl` + `P`) opens a list of the commands that apply right now, with their shortcuts. Type to filter it, `↑` `↓` (or `Ctrl` + `P` / `Ctrl` + `N`) to choose, `Enter` or a click to run, `Esc` or a click outside to close.
+
 ## Development
 
 ```bash

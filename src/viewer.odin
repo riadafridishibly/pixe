@@ -146,6 +146,8 @@ Viewer :: struct {
 	click_mode:    Mode, // the mode the last odd left click of a fast run was in
 	watchdog:      Watchdog,
 	chrome:        Chrome,
+	palette:       Palette,
+	quit:          bool, // set by the palette's Quit
 	player:        ^Gif_Player, // the GIF playing: the current image, or the grid tile under the pointer
 	gif_inbox:     Gif_Inbox, // remote GIF files for the player
 
@@ -211,6 +213,8 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer ui.destroy(&v.text, &v.r)
 	if !chrome_init(&v) do return false
 	defer chrome_destroy(&v)
+	if !palette_init(&v) do return false
+	defer palette_destroy(&v)
 	if !browse_init(&v) {
 		grid_destroy(&v) // registered further down, after the GPU is up
 		return false
@@ -284,10 +288,10 @@ run_viewer :: proc(opts: Options) -> bool {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		watchdog_mark(wd, .Scroll)
-		for se in platform.scroll_drain() do if !chrome_scroll(&v, se) do on_scroll(&v, se)
+		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
-			smart_zoom(&v)
+			if !v.palette.open do smart_zoom(&v)
 		}
 		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
@@ -432,6 +436,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		grid_leave(v)
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
+		if v.palette.open {
+			palette_key(v, ev.key)
+			return !v.quit
+		}
+		if ev.key.scancode == .P && ev.key.mod & {.LGUI, .RGUI, .LCTRL, .RCTRL} != {} {
+			palette_open(v)
+			return true
+		}
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
 		// Fullscreen in both modes, and while the scan runs. Shift+F belongs to the grid.
 		if ev.key.scancode == .F && !shift {
@@ -484,8 +496,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
 			else do copy_image(v)
 		}
+	case .TEXT_INPUT:
+		if v.palette.open do palette_text(v, ev.text.text)
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
+		if v.palette.open {
+			if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do palette_click(v, ev.button.x, ev.button.y)
+			return !v.quit
+		}
 		// The mode each pair of fast left clicks began in.
 		if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do v.click_mode = v.mode
 		if v.mode == .Grid {
@@ -509,11 +527,16 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			chrome_release(v)
 		}
 	case .MOUSE_MOTION:
+		if v.palette.open {
+			palette_motion(v, ev.motion.x, ev.motion.y)
+			break
+		}
 		chrome_motion(v, ev.motion.x, ev.motion.y)
 		grid_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
+		if v.palette.open do break
 		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
@@ -532,7 +555,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
 			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
-			if !chrome_scroll(v, se) do on_scroll(v, se)
+			if !palette_scroll(v, se) && !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true
@@ -995,7 +1018,6 @@ stop_strip :: proc(v: ^Viewer) {
 
 // Keyboard and wheel steps: switch now, then let the spring slide the new
 // image in from where it sat in the strip.
-@(private = "file")
 navigate :: proc(v: ^Viewer, dir: int) {
 	if v.n < 2 || v.state == .Tracking do return
 	if v.state == .Momentum do v.velocity = 0
@@ -1053,6 +1075,7 @@ render :: proc(v: ^Viewer) {
 	// Card text goes into the atlas before the pass starts.
 	for d in draws[:nd] do layout_failure(v, d)
 	layout_chrome(v)
+	layout_palette(v)
 	ui.flush(&v.text, &v.r)
 
 	defer gfx.frame_end(&v.r)
@@ -1109,6 +1132,7 @@ render_scan_screen :: proc(v: ^Viewer) {
 	if p.done || p.seconds >= SCAN_SCREEN_DELAY {
 		layout_scan_screen(&v.text, p, v.pix_w, v.pix_h, v.pix_w / v.pts_w)
 	}
+	layout_palette(v)
 	ui.flush(&v.text, &v.r)
 	defer gfx.frame_end(&v.r)
 	if !gfx.frame_begin(&v.r, CLEAR_COLOR) {
