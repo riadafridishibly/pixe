@@ -82,7 +82,7 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(p.remote_errors), 1)
 }
 
-// Thumbnail and preview requests read back as sent, each as its own kind.
+// Thumbnail, preview and original requests read back as sent, each as its own kind.
 @(test)
 thumb_requests_round_trip :: proc(t: ^testing.T) {
 	// Its own buffers: tests run at the same time.
@@ -92,17 +92,20 @@ thumb_requests_round_trip :: proc(t: ^testing.T) {
 	bufio.writer_init(&out.w, bytes.buffer_to_stream(&buf))
 	defer bufio.writer_destroy(&out.w)
 	write_thumb_request(&out, 7, "/a/x.jpg", 400, 85)
-	write_thumb_request(&out, 8, "/a/y.dng", 3024, 90, preview = true)
+	write_thumb_request(&out, 8, "/a/y.dng", 3024, 90, .Preview)
+	write_thumb_request(&out, 9, "/a/z.gif", 0, 0, .Original)
 
 	in_: bytes.Reader
 	bytes.reader_init(&in_, bytes.buffer_to_bytes(&buf))
 	br: bufio.Reader
 	bufio.reader_init(&br, bytes.reader_to_stream(&in_))
 	defer bufio.reader_destroy(&br)
-	id, path, px, quality, preview, ok := read_thumb_request(&br)
-	testing.expect(t, ok && id == 7 && path == "/a/x.jpg" && px == 400 && quality == 85 && !preview)
-	id, path, px, quality, preview, ok = read_thumb_request(&br)
-	testing.expect(t, ok && id == 8 && path == "/a/y.dng" && px == 3024 && quality == 90 && preview)
+	id, path, px, quality, kind, ok := read_thumb_request(&br)
+	testing.expect(t, ok && id == 7 && path == "/a/x.jpg" && px == 400 && quality == 85 && kind == .Thumb)
+	id, path, px, quality, kind, ok = read_thumb_request(&br)
+	testing.expect(t, ok && id == 8 && path == "/a/y.dng" && px == 3024 && quality == 90 && kind == .Preview)
+	id, path, px, quality, kind, ok = read_thumb_request(&br)
+	testing.expect(t, ok && id == 9 && path == "/a/z.gif" && kind == .Original)
 	_, _, _, _, _, ok = read_thumb_request(&br)
 	testing.expect(t, !ok)
 }

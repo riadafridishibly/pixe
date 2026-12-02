@@ -147,6 +147,7 @@ Viewer :: struct {
 	watchdog:      Watchdog,
 	chrome:        Chrome,
 	player:        ^Gif_Player, // the GIF playing: the current image, or the grid tile under the pointer
+	gif_inbox:     Gif_Inbox, // remote GIF files for the player
 
 	// Strip offset is the current image's center in NDC; neighbors are laid
 	// out from it. Velocity is NDC per second.
@@ -244,6 +245,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer {
 		gif_player_stop(&v) // a decode task still running frees it in loader_destroy
 		loader_destroy(&v.loader)
+		gif_inbox_destroy(&v)
 		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
 		for _, &s in v.slots do slot_destroy(&v, &s)
 		for &r in v.results do result_destroy(&v.loader, &r)
@@ -333,14 +335,19 @@ is_animating :: proc(v: ^Viewer) -> bool {
 		v.grid.animating || v.grid.coasting || chrome_animating(v)
 }
 
-// A remote thumbnail or preview is over (remote.Done). A thumbnail in the
-// disk cache is read from there like any cached one; a preview is decoded
-// from its bytes like a local image.
+// A remote thumbnail, preview or original is over (remote.Done). A
+// thumbnail in the disk cache is read from there like any cached one; a
+// preview is decoded from its bytes like a local image; an original goes to
+// the GIF player.
 remote_done :: proc(data: rawptr, r: ^remote.Result) {
 	v := (^Viewer)(data)
+	if r.original {
+		gif_inbox_post(v, r.id, r.seq, r.data)
+		return
+	}
 	if r.err == .None && !r.skipped {
 		if r.preview {
-			loader_request_data(&v.loader, r.jpeg, r.meta, r.id, r.pos, r.px, r.raw)
+			loader_request_data(&v.loader, r.data, r.meta, r.id, r.pos, r.px, r.raw)
 		} else {
 			loader_request(&v.loader, path_of(v, r.id), r.id, r.pos, r.px, thumb = true, disk = true, cache_only = .Fail)
 		}

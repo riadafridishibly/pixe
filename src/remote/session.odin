@@ -13,7 +13,7 @@ import "../library"
 // Thumbnails and previews of a host's images, made there by `pixe-remote
 // serve` (#57) with the same code as local ones. Thumbnails go into the local
 // disk cache; previews, sized to the screen for image mode, are handed over
-// as JPEG bytes and kept nowhere. One session per connection starts with the
+// as JPEG bytes and kept nowhere, as are originals (animated GIFs to play). One session per connection starts with the
 // first request: a sender thread keeps up to WINDOW requests in flight,
 // previews first, and drops the ones no longer wanted before they go out; the
 // receiver thread stores or hands over each answer. Nothing here blocks a
@@ -28,16 +28,19 @@ WINDOW :: 32
 PREVIEW_QUALITY :: 85
 
 // A request is over: a thumbnail is in the disk cache (err .None), a preview
-// is in `jpeg`, it failed, or it was `skipped` because it was no longer wanted
-// when its turn came. id, pos, px and raw are as requested.
+// or an original is in `data`, it failed, or it was `skipped` because it was
+// no longer wanted when its turn came. id, pos, px and raw are as requested;
+// seq is what request_original returned.
 Result :: struct {
+	seq:         int,
 	id, pos, px: int,
 	preview:     bool,
+	original:    bool,
 	raw:         bool,
 	err:         decode.Error,
 	detail:      string, // temporary
 	skipped:     bool,
-	jpeg:        []u8, // a preview's bytes, which the callee takes over (context.allocator)
+	data:        []u8, // a preview's JPEG or an original's bytes, which the callee takes over (context.allocator)
 	meta:        cache.Meta, // a preview's original: size and orientation
 }
 
@@ -52,7 +55,7 @@ Session :: struct {
 
 	// Under Conn.mutex.
 	cond:     sync.Cond,
-	previews: [dynamic]Request, // not sent yet, oldest first; go before thumbs
+	previews: [dynamic]Request, // and originals; not sent yet, oldest first; go before thumbs
 	thumbs:   [dynamic]Request,
 	sent:     map[int]Request, // by seq
 	seq:      int, // the last request's
@@ -73,9 +76,14 @@ Session :: struct {
 Request :: struct {
 	seq:         int, // on the wire: an entry can have a thumbnail and a preview out at once
 	id, pos, px: int,
-	preview:     bool,
+	kind:        library.Request_Kind,
 	raw:         bool,
 	path:        string, // on the host; owned
+}
+
+@(private = "file")
+result_of :: proc(r: Request) -> Result {
+	return {seq = r.seq, id = r.id, pos = r.pos, px = r.px, preview = r.kind == .Preview, original = r.kind == .Original, raw = r.raw}
 }
 
 // Where results go; before the first request. Without a cache there is
@@ -95,31 +103,40 @@ request_thumb :: proc(c: ^Conn, id, pos, px: int, path: string) {
 // at view position `pos`, `px` on its long side; `path` is as for
 // request_thumb. A negative pos is never dropped.
 request_preview :: proc(c: ^Conn, id, pos, px: int, raw: bool, path: string) {
-	request(c, {id = id, pos = pos, px = px, preview = true, raw = raw}, path)
+	request(c, {id = id, pos = pos, px = px, kind = .Preview, raw = raw}, path)
+}
+
+// Asks for the file of entry `id` itself, at view position `pos`, as for
+// request_preview. Returns the seq its Result will carry, to tell it from
+// an earlier request's for the same entry.
+request_original :: proc(c: ^Conn, id, pos: int, path: string) -> (seq: int) {
+	return request(c, {id = id, pos = pos, kind = .Original}, path)
 }
 
 @(private = "file")
-request :: proc(c: ^Conn, r: Request, path: string) {
+request :: proc(c: ^Conn, r: Request, path: string) -> (seq: int) {
 	s := &c.session
 	r := r
 	sync.mutex_lock(&c.mutex)
+	s.seq += 1
+	r.seq = s.seq
 	if s.failed != "" || c.cancelled {
-		res := Result{id = r.id, pos = r.pos, px = r.px, preview = r.preview, raw = r.raw, err = .Read}
+		res := result_of(r)
+		res.err = .Read
 		res.detail = strings.clone(s.failed, context.temp_allocator)
 		sync.mutex_unlock(&c.mutex)
 		s.done(s.data, &res)
-		return
+		return r.seq
 	}
 	if !s.started {
 		s.started = true
 		s.receiver = thread.create_and_start_with_poly_data(c, receive)
 	}
-	s.seq += 1
-	r.seq = s.seq
 	r.path = strings.clone(path[len(c.host) + 1:])
-	append(&s.previews if r.preview else &s.thumbs, r)
+	append(&s.thumbs if r.kind == .Thumb else &s.previews, r)
 	sync.cond_signal(&s.cond)
 	sync.mutex_unlock(&c.mutex)
+	return r.seq
 }
 
 // The view positions still wanted in the grid; thumbnails outside them aren't
@@ -189,10 +206,11 @@ receive :: proc(c: ^Conn) {
 		sync.cond_signal(&s.cond) // room in the window
 		sync.mutex_unlock(&c.mutex)
 		if found {
-			res := Result{id = req.id, pos = req.pos, px = req.px, preview = req.preview, raw = req.raw, err = decode.Error(r.err), detail = r.detail}
-			if res.err == .None && req.preview {
-				res.jpeg = make([]u8, len(r.jpeg))
-				copy(res.jpeg, r.jpeg)
+			res := result_of(req)
+			res.err, res.detail = decode.Error(r.err), r.detail
+			if res.err == .None && req.kind != .Thumb {
+				res.data = make([]u8, len(r.jpeg))
+				copy(res.data, r.jpeg)
 				res.meta = {i32(r.w), i32(r.h), u8(r.orientation)}
 			} else if res.err == .None && !cache.thumb_store(s.cache, req.id, {i32(r.w), i32(r.h), u8(r.orientation)}, r.jpeg) {
 				res.err, res.detail = .Read, "couldn't save the thumbnail"
@@ -271,7 +289,8 @@ fail :: proc(c: ^Conn, msg: string) {
 	sync.mutex_unlock(&c.mutex)
 	for r in reqs {
 		if !cancelled {
-			res := Result{id = r.id, pos = r.pos, px = r.px, preview = r.preview, raw = r.raw, err = .Read, detail = msg}
+			res := result_of(r)
+			res.err, res.detail = .Read, msg
 			s.done(s.data, &res)
 		}
 		delete(r.path)
@@ -310,7 +329,8 @@ send :: proc(c: ^Conn) {
 		sync.mutex_unlock(&c.mutex)
 
 		for r in dropped {
-			res := Result{id = r.id, pos = r.pos, px = r.px, preview = r.preview, raw = r.raw, skipped = true}
+			res := result_of(r)
+			res.skipped = true
 			s.done(s.data, &res)
 			delete(r.path)
 		}
@@ -318,11 +338,17 @@ send :: proc(c: ^Conn) {
 		if found {
 			// The cache's settings make a thumbnail its file; a preview's
 			// size is pixe's screen.
-			px, quality := next.px, PREVIEW_QUALITY
-			if !next.preview do px, quality = s.cache.opts.thumb_px, s.cache.opts.quality
+			px, quality: int
+			switch next.kind {
+			case .Thumb:
+				px, quality = s.cache.opts.thumb_px, s.cache.opts.quality
+			case .Preview:
+				px, quality = next.px, PREVIEW_QUALITY
+			case .Original:
+			}
 			// A failed write means the helper is gone; the receiver sees
 			// the end of its output and fails what's left.
-			library.write_thumb_request(&s.out, next.seq, next.path, px, quality, next.preview)
+			library.write_thumb_request(&s.out, next.seq, next.path, px, quality, next.kind)
 			if s.out.err != nil do return
 		}
 	}
@@ -331,7 +357,7 @@ send :: proc(c: ^Conn) {
 // Under Conn.mutex.
 @(private = "file")
 wanted :: proc(s: ^Session, r: Request) -> bool {
-	if !r.preview do return r.pos >= s.lo && r.pos <= s.hi
+	if r.kind == .Thumb do return r.pos >= s.lo && r.pos <= s.hi
 	if r.pos < 0 || s.radius <= 0 || s.count == 0 do return true
 	d := ((r.pos - s.center) % s.count + s.count) % s.count
 	return min(d, s.count - d) <= s.radius

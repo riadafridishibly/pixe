@@ -132,7 +132,7 @@ png_icc :: proc(chunk: []u8) -> []u8 {
 	if nul < 1 || nul + 2 > len(chunk) || chunk[nul + 1] != 0 do return nil
 	out: [dynamic]u8
 	// Profiles are kilobytes; the cap stops a hostile stream early.
-	if deflate.inflate_zlib(&out, chunk[nul + 2:], max_output_size = 16 << 20) != nil || len(out) == 0 {
+	if deflate.decompress_zlib(&out, chunk[nul + 2:], options = {max_output_size = 16 << 20}) != nil || len(out) == 0 {
 		delete(out)
 		return nil
 	}

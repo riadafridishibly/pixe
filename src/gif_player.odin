@@ -7,6 +7,7 @@ import "core:time"
 import "decode"
 import "gfx"
 import "library"
+import "remote"
 import SDL "vendor:sdl3"
 
 // Plays an animated GIF: the current image in image mode, or the tile under
@@ -17,6 +18,9 @@ import SDL "vendor:sdl3"
 // stages only the area that changed. The main thread copies that into the
 // texture when the frame is due, and the main loop's wait ends then rather
 // than redrawing every display refresh.
+//
+// A GIF on another machine plays in image mode only: the player asks the
+// host for the file and starts once it is here, showing the preview until then.
 
 // Delays of 0 or 10 ms show for 100 ms, as browsers do: many GIFs rely on it.
 GIF_MIN_DELAY_CS :: 2
@@ -24,6 +28,9 @@ GIF_DEFAULT_DELAY_CS :: 10
 // A frame this late (the window was hidden, a long stall) starts the timing
 // over instead of catching up in a burst.
 GIF_RESYNC :: 250 * time.Millisecond
+// Larger GIFs on another machine don't play: the whole file comes over the
+// link before the first frame.
+GIF_REMOTE_MAX_BYTES :: 32 << 20
 
 Gif_Player :: struct {
 	// Main thread.
@@ -32,6 +39,8 @@ Gif_Player :: struct {
 	due:       time.Tick, // when the staged frame shows; zero: as soon as it arrives
 	device:    ^SDL.GPUDevice,
 	wake_type: u32,
+	fetching:  bool, // waiting for the file from another machine
+	seq:       int, // its request's, to tell its answer from an earlier player's
 
 	// Shared: the task sets these and clears `busy`; the main thread reads
 	// them only once `busy` is false.
@@ -45,16 +54,17 @@ Gif_Player :: struct {
 
 	// The task's.
 	path:      string, // owned
-	data:      []u8,
+	data:      []u8, // read by the task, or from the host before it starts
 	gif:       ^decode.Gif,
 	canvas:    []u8,
 }
 
-// Plays what target picks when it is a GIF on this machine. It starts once
-// the strip or grid is at rest and the first frame is shown, so images
+// Plays what target picks when it is a GIF. It starts once the strip or
+// grid is at rest and the first frame is shown, so images
 // passed on the way aren't read, and keeps playing while they move until
 // the target changes. Opening the hovered tile keeps it playing.
 gif_player_sync :: proc(v: ^Viewer) {
+	take_originals(v)
 	id, at_rest := target(v)
 	if v.player != nil && v.player.id == id do return
 	gif_player_stop(v)
@@ -64,15 +74,63 @@ gif_player_sync :: proc(v: ^Viewer) {
 	} else {
 		if t, ok := v.grid.thumbs[id]; !ok || t.tex.handle == nil do return
 	}
-	if !v.scanning && library.is_remote(v.list, id) do return // no originals from other machines
+	on_host := !v.scanning && library.is_remote(v.list, id)
+	if on_host && (v.mode != .Image || v.list.entries[id].size > GIF_REMOTE_MAX_BYTES) do return
 	path := path_of(v, id)
 	if !library.is_gif(path) {
 		delete(path)
 		return
 	}
 	p := new(Gif_Player)
-	p^ = {id = id, device = v.r.device, wake_type = v.loader.wake_type, path = path}
+	p^ = {id = id, device = v.r.device, wake_type = v.loader.wake_type, path = path, fetching = on_host}
 	v.player = p
+	if on_host do p.seq = remote.request_original((^remote.Conn)(library.remote_of(v.list, id)), id, v.cur, path)
+}
+
+// Files of GIFs on other machines, from the session threads (remote_done).
+// nil data: it failed, or wasn't wanted any more.
+Gif_Inbox :: struct {
+	mutex: sync.Mutex,
+	items: [dynamic]Gif_Original,
+}
+
+Gif_Original :: struct {
+	id, seq: int,
+	data:    []u8,
+}
+
+// Any thread; takes over data.
+gif_inbox_post :: proc(v: ^Viewer, id, seq: int, data: []u8) {
+	{
+		sync.guard(&v.gif_inbox.mutex)
+		append(&v.gif_inbox.items, Gif_Original{id, seq, data})
+	}
+	ev: SDL.Event
+	ev.type = SDL.EventType(v.loader.wake_type)
+	_ = SDL.PushEvent(&ev)
+}
+
+// After the remote sessions have stopped.
+gif_inbox_destroy :: proc(v: ^Viewer) {
+	for o in v.gif_inbox.items do delete(o.data)
+	delete(v.gif_inbox.items)
+}
+
+// Hands the player its file if it was waiting for it; drops the rest.
+@(private = "file")
+take_originals :: proc(v: ^Viewer) {
+	sync.guard(&v.gif_inbox.mutex)
+	for o in v.gif_inbox.items {
+		p := v.player
+		if p != nil && p.fetching && p.id == o.id && p.seq == o.seq {
+			p.fetching = false
+			p.data = o.data
+			p.done = o.data == nil
+		} else {
+			delete(o.data)
+		}
+	}
+	clear(&v.gif_inbox.items)
 }
 
 // The entry to play: the current image, or the photo tile under the pointer.
@@ -112,7 +170,7 @@ gif_player_stop :: proc(v: ^Viewer) {
 // rendering, as the upload is its own copy pass.
 gif_player_step :: proc(v: ^Viewer) {
 	p := v.player
-	if p == nil || player_busy(p) || p.done do return
+	if p == nil || p.fetching || player_busy(p) || p.done do return
 	if !p.ready {
 		player_decode(v, p) // the first frame
 		return
@@ -181,7 +239,8 @@ player_decode :: proc(v: ^Viewer, p: ^Gif_Player) {
 }
 
 // Decodes the next frame and stages its dirty area: the first time, opens
-// the file and gives up if it holds one frame. Runs on the loader's pool.
+// the file (unless it came from the host) and gives up if it holds one
+// frame. Runs on the loader's pool.
 @(private = "file")
 decode_task :: proc(task: thread.Task) {
 	p := (^Gif_Player)(task.data)
@@ -215,9 +274,11 @@ quitting :: proc(p: ^Gif_Player) -> bool {
 @(private = "file")
 next_frame :: proc(p: ^Gif_Player) -> (f: decode.Gif_Frame, s: gfx.Staging, done: bool) {
 	if p.gif == nil {
-		err: os.Error
-		p.data, err = os.read_entire_file(p.path, context.allocator)
-		if err != nil do return {}, {}, true
+		if p.data == nil {
+			err: os.Error
+			p.data, err = os.read_entire_file(p.path, context.allocator)
+			if err != nil do return {}, {}, true
+		}
 		ok: bool
 		p.gif, ok = decode.gif_open(p.data)
 		if !ok || !decode.gif_animated(p.gif) do return {}, {}, true
