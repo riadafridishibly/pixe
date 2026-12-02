@@ -123,6 +123,7 @@ COMMANDS := [?]Command {
 	{"Highlights: Blend", "", raw_shown, proc(v: ^Viewer) {a := v.adjust; a.highlights = .Blend; set_adjust(v, a)}},
 	{"Highlights: Rebuild", "", raw_shown, proc(v: ^Viewer) {a := v.adjust; a.highlights = .Reconstruct; set_adjust(v, a)}},
 	{"Reset develop settings", "", proc(v: ^Viewer) -> bool {return raw_shown(v) && v.adjust != {}}, proc(v: ^Viewer) {set_adjust(v, {})}},
+	{"Toggle fullscreen", "F", nil, toggle_fullscreen},
 	{"Quit", "Q", nil, proc(v: ^Viewer) {v.quit = true}},
 }
 
