@@ -1,6 +1,7 @@
 #+build darwin
 package platform
 
+import "base:intrinsics"
 import AK "vendor:darwin/AppKit"
 
 // Center of the screen that has keyboard focus (NSScreen.main), in SDL's
@@ -16,4 +17,13 @@ focused_screen_center :: proc() -> (x, y: f32, ok: bool) {
 	x = f32(f.origin.x + f.size.width / 2)
 	y = f32(primary->frame().size.height - (f.origin.y + f.size.height / 2))
 	return x, y, true
+}
+
+// Brings the app to the front. Launched from a shell whose terminal isn't
+// its parent (a tmux or herdr server, launchd), macOS doesn't count the
+// launch as the terminal's: SDL's own activation is refused and the window
+// opens behind the terminal. The older call, unlike -activate, still goes
+// through. Call once the window is shown.
+activate_app :: proc() {
+	intrinsics.objc_send(nil, AK.Application_sharedApplication(), "activateIgnoringOtherApps:", bool(true))
 }

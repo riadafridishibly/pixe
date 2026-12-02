@@ -204,6 +204,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer SDL.DestroyWindow(v.window)
 	_ = SDL.SetWindowPosition(v.window, area.x + (area.w - w) / 2, area.y + (area.h - h) / 2)
 	_ = SDL.ShowWindow(v.window)
+	platform.activate_app()
 	if !gfx.init(&v.r, v.window) do return false
 	defer gfx.destroy(&v.r)
 	if !ui.init(&v.text, &v.r) do return false

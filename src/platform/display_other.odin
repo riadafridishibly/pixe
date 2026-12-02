@@ -5,3 +5,5 @@ package platform
 focused_screen_center :: proc() -> (x, y: f32, ok: bool) {
 	return
 }
+
+activate_app :: proc() {}
