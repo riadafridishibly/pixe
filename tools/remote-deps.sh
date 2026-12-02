@@ -4,8 +4,8 @@
 #
 #   tools/remote-deps.sh x86_64|aarch64 OUT
 #
-# OUT gets libturbojpeg.a, liblcms2.a, libpng16.a, libz.a and
-# libstb_image_resize2.a. The sources
+# OUT gets libturbojpeg.a, liblcms2.a, libpng16.a, libz.a, libwebpdecoder.a,
+# libwebpdemux.a and libstb_image_resize2.a. The sources
 # are pinned to the releases Homebrew ships, checked against their SHA-256,
 # and downloaded once into build/remote-deps/dl. Updating one is a
 # deliberate change: read what changed upstream first.
@@ -28,6 +28,9 @@ LIBPNG_SHA=d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389
 ZLIB=1.4
 ZLIB_URL=https://zlib.net/fossils/zlib-$ZLIB.tar.gz
 ZLIB_SHA=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+LIBWEBP=1.6.0
+LIBWEBP_URL=https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-$LIBWEBP.tar.gz
+LIBWEBP_SHA=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
 
 dl=build/remote-deps/dl
 work=build/remote-deps/work-$arch
@@ -60,6 +63,7 @@ tar -xzf "$(fetch "$JPEG_TURBO_URL" "$JPEG_TURBO_SHA")" -C "$work"
 tar -xzf "$(fetch "$LCMS2_URL" "$LCMS2_SHA")" -C "$work"
 tar -xJf "$(fetch "$LIBPNG_URL" "$LIBPNG_SHA")" -C "$work"
 tar -xzf "$(fetch "$ZLIB_URL" "$ZLIB_SHA")" -C "$work"
+tar -xzf "$(fetch "$LIBWEBP_URL" "$LIBWEBP_SHA")" -C "$work"
 
 # Compiles C files in parallel into OUT/NAME.a: archive NAME DIR [CFLAGS...] -- FILES...
 archive() {
@@ -118,6 +122,19 @@ png_flags=(-I"$png" -I"$z")
 archive libpng16 "$work/png" "${png_flags[@]}" -- \
 	"$png"/{png,pngerror,pngget,pngmem,pngpread,pngread,pngrio,pngrtran,pngrutil,pngset,pngtrans,pngwio,pngwrite,pngwtran,pngwutil}.c \
 	"${png_simd[@]}"
+
+# libwebp's decoder and demuxer (for animations), through its CMake build,
+# which compiles the SSE4.1 and AVX2 files with their flags and picks them at
+# run time.
+cmake -S "$work/libwebp-$LIBWEBP" -B "$work/webp" -G "Unix Makefiles" \
+	-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$arch" \
+	-DCMAKE_C_COMPILER="$PWD/$cc" -DCMAKE_AR="$PWD/$work/bin/ar" -DCMAKE_RANLIB="$PWD/$work/bin/ranlib" \
+	-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=0 \
+	-DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_GIF2WEBP=0 \
+	-DWEBP_BUILD_IMG2WEBP=0 -DWEBP_BUILD_VWEBP=0 -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 \
+	-DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0 >/dev/null
+cmake --build "$work/webp" --target webpdecoder webpdemux -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
+cp "$work/webp/libwebpdecoder.a" "$work/webp/libwebpdemux.a" "$out/"
 
 "$cc" -O2 -c "$(odin root)/vendor/stb/src/stb_image_resize2.c" -o "$work/stb_image_resize2.o"
 rm -f "$out/libstb_image_resize2.a"

@@ -10,25 +10,25 @@ import "library"
 import "remote"
 import SDL "vendor:sdl3"
 
-// Plays an animated GIF: the current image in image mode, or the tile under
-// the pointer in the grid. The slot or thumbnail keeps showing the first
-// frame; the player draws over it with its own texture at the GIF's size,
+// Plays an animated GIF or WebP: the current image in image mode, or the
+// tile under the pointer in the grid. The slot or thumbnail keeps showing the first
+// frame; the player draws over it with its own texture at the canvas size,
 // which mipmaps shrink for a tile. Frames are decoded one ahead, as tasks on the
 // loader's pool: each composites the next frame onto the player's canvas and
 // stages only the area that changed. The main thread copies that into the
 // texture when the frame is due, and the main loop's wait ends then rather
 // than redrawing every display refresh.
 //
-// A GIF on another machine plays in image mode only: the player asks the
+// One on another machine plays in image mode only: the player asks the
 // host for the file and starts once it is here, showing the preview until then.
 
-// Delays of 0 or 10 ms show for 100 ms, as browsers do: many GIFs rely on it.
-GIF_MIN_DELAY_CS :: 2
-GIF_DEFAULT_DELAY_CS :: 10
+// Delays of 10 ms or less show for 100 ms, as browsers do: many GIFs rely on it.
+ANIM_MIN_DELAY_MS :: 11
+ANIM_DEFAULT_DELAY_MS :: 100
 // A frame this late (the window was hidden, a long stall) starts the timing
 // over instead of catching up in a burst.
 GIF_RESYNC :: 250 * time.Millisecond
-// Larger GIFs on another machine don't play: the whole file comes over the
+// Larger animations on another machine don't play: the whole file comes over the
 // link before the first frame.
 GIF_REMOTE_MAX_BYTES :: 32 << 20
 
@@ -49,17 +49,17 @@ Gif_Player :: struct {
 	quit:      bool, // the main thread let go of it: the task frees it
 	ready:     bool, // `frame` and `staging` hold the next frame
 	done:      bool, // nothing more to play: one frame, or unreadable
-	frame:     decode.Gif_Frame,
+	frame:     decode.Anim_Frame,
 	staging:   gfx.Staging, // the frame's dirty area; empty when it is
 
 	// The task's.
 	path:      string, // owned
 	data:      []u8, // read by the task, or from the host before it starts
-	gif:       ^decode.Gif,
+	anim:      ^decode.Anim,
 	canvas:    []u8,
 }
 
-// Plays what target picks when it is a GIF. It starts once the strip or
+// Plays what target picks when it is a GIF or WebP. It starts once the strip or
 // grid is at rest and the first frame is shown, so images
 // passed on the way aren't read, and keeps playing while they move until
 // the target changes. Opening the hovered tile keeps it playing.
@@ -77,7 +77,7 @@ gif_player_sync :: proc(v: ^Viewer) {
 	on_host := !v.scanning && library.is_remote(v.list, id)
 	if on_host && (v.mode != .Image || v.list.entries[id].size > GIF_REMOTE_MAX_BYTES) do return
 	path := path_of(v, id)
-	if !library.is_gif(path) {
+	if !library.is_gif(path) && !library.is_webp(path) {
 		delete(path)
 		return
 	}
@@ -181,7 +181,7 @@ gif_player_step :: proc(v: ^Viewer) {
 
 	if p.tex.handle == nil {
 		ok: bool
-		p.tex, ok = gfx.texture_create(&v.r, p.gif.w, p.gif.h, mips = true)
+		p.tex, ok = gfx.texture_create(&v.r, p.anim.w, p.anim.h, mips = true)
 		if !ok {
 			p.done = true
 			gfx.staging_release(p.device, &p.staging)
@@ -194,10 +194,10 @@ gif_player_step :: proc(v: ^Viewer) {
 
 	// The next one is due this frame's delay after this one was, unless
 	// this one is late.
-	cs := p.frame.delay_cs if p.frame.delay_cs >= GIF_MIN_DELAY_CS else GIF_DEFAULT_DELAY_CS
+	ms := p.frame.delay_ms if p.frame.delay_ms >= ANIM_MIN_DELAY_MS else ANIM_DEFAULT_DELAY_MS
 	base := p.due
 	if base == {} || time.tick_diff(base, now) > GIF_RESYNC do base = now
-	p.due = time.tick_add(base, time.Duration(cs) * 10 * time.Millisecond)
+	p.due = time.tick_add(base, time.Duration(ms) * time.Millisecond)
 	player_decode(v, p)
 }
 
@@ -245,7 +245,7 @@ player_decode :: proc(v: ^Viewer, p: ^Gif_Player) {
 decode_task :: proc(task: thread.Task) {
 	p := (^Gif_Player)(task.data)
 	done := false
-	f: decode.Gif_Frame
+	f: decode.Anim_Frame
 	staging: gfx.Staging
 	if !quitting(p) {
 		f, staging, done = next_frame(p)
@@ -272,24 +272,23 @@ quitting :: proc(p: ^Gif_Player) -> bool {
 }
 
 @(private = "file")
-next_frame :: proc(p: ^Gif_Player) -> (f: decode.Gif_Frame, s: gfx.Staging, done: bool) {
-	if p.gif == nil {
+next_frame :: proc(p: ^Gif_Player) -> (f: decode.Anim_Frame, s: gfx.Staging, done: bool) {
+	if p.anim == nil {
 		if p.data == nil {
 			err: os.Error
 			p.data, err = os.read_entire_file(p.path, context.allocator)
 			if err != nil do return {}, {}, true
 		}
 		ok: bool
-		p.gif, ok = decode.gif_open(p.data)
-		if !ok || !decode.gif_animated(p.gif) do return {}, {}, true
-		if max(p.gif.w, p.gif.h) > gfx.MAX_TEXTURE_PX || p.gif.w * p.gif.h > decode.MAX_PIXELS do return {}, {}, true
-		p.canvas = make([]u8, p.gif.w * p.gif.h * 4)
+		p.anim, ok = decode.anim_open(p.data)
+		if !ok || max(p.anim.w, p.anim.h) > gfx.MAX_TEXTURE_PX do return {}, {}, true
+		p.canvas = make([]u8, p.anim.w * p.anim.h * 4)
 	}
 	ok: bool
-	f, ok = decode.gif_next(p.gif, p.canvas)
-	if !ok && p.gif.frame > 1 {
-		decode.gif_rewind(p.gif)
-		f, ok = decode.gif_next(p.gif, p.canvas)
+	f, ok = decode.anim_next(p.anim, p.canvas)
+	if !ok && p.anim.frame > 1 {
+		decode.anim_rewind(p.anim)
+		f, ok = decode.anim_next(p.anim, p.canvas)
 	}
 	if !ok do return {}, {}, true
 	r := f.dirty
@@ -297,7 +296,7 @@ next_frame :: proc(p: ^Gif_Player) -> (f: decode.Gif_Frame, s: gfx.Staging, done
 	mapped: []u8
 	s, mapped, ok = gfx.staging_create(p.device, r.w, r.h)
 	if !ok do return {}, {}, true
-	w := p.gif.w
+	w := p.anim.w
 	for y in 0 ..< r.h do copy(mapped[y * r.w * 4:][:r.w * 4], p.canvas[((r.y + y) * w + r.x) * 4:][:r.w * 4])
 	gfx.staging_unmap(p.device, s)
 	return f, s, false
@@ -306,7 +305,7 @@ next_frame :: proc(p: ^Gif_Player) -> (f: decode.Gif_Frame, s: gfx.Staging, done
 @(private = "file")
 player_free :: proc(p: ^Gif_Player) {
 	gfx.staging_release(p.device, &p.staging)
-	decode.gif_destroy(p.gif)
+	decode.anim_destroy(p.anim)
 	delete(p.canvas)
 	delete(p.data)
 	delete(p.path)
