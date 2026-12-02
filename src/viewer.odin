@@ -441,7 +441,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			return !v.quit
 		}
 		if ev.key.scancode == .P && ev.key.mod & {.LGUI, .RGUI, .LCTRL, .RCTRL} != {} {
-			palette_open(v)
+			palette_open(v, .Commands if ev.key.mod & {.LSHIFT, .RSHIFT} != {} else .Files)
 			return true
 		}
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}

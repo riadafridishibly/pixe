@@ -1,6 +1,7 @@
 package main
 
 import "core:math"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
@@ -9,10 +10,13 @@ import "platform"
 import "ui"
 import SDL "vendor:sdl3"
 
-// The command palette: Cmd+P (Ctrl+P) opens a list of what can be done
-// right now, filtered by a fuzzy match on what is typed. Enter or a click
-// runs the selected command, Esc or a click outside closes it. While open it
-// takes all keyboard, pointer and scroll input.
+// The palette: Cmd+P (Ctrl+P) searches the photos and folders of the
+// library, Cmd+Shift+P the commands that apply right now. Typing ">" into an
+// empty search switches to commands, shown as a ">" chip before the text, and
+// Backspace in an empty field switches back. Results are filtered and ranked
+// by a fuzzy match on what is typed. Enter or a click opens the photo or
+// folder or runs the command, Esc or a click outside closes the palette.
+// While open it takes all keyboard, pointer and scroll input.
 //
 // Sizes are points.
 
@@ -26,6 +30,8 @@ PALETTE_TEXT :: 15
 PALETTE_KEYS_TEXT :: 13
 PALETTE_SHADE :: clay.Color{0, 0, 0, 0.35} // over everything behind it
 PALETTE_SEL :: clay.Color{1, 1, 1, 0.1}
+PALETTE_CHIP :: clay.Color{1, 1, 1, 0.14}
+PALETTE_MAX_FILES :: 200 // results kept from a file search
 
 Command :: struct {
 	name: string,
@@ -34,11 +40,27 @@ Command :: struct {
 	run:  proc(v: ^Viewer),
 }
 
+Palette_Mode :: enum u8 {
+	Files,
+	Commands,
+}
+
+// A result: a command, a photo (by entry id) or a folder (by dir index).
+Match :: struct {
+	kind:  enum u8 {
+		Command,
+		Photo,
+		Folder,
+	},
+	index: int,
+}
+
 Palette :: struct {
 	layer:   ui.Layer,
 	open:    bool,
+	mode:    Palette_Mode,
 	query:   strings.Builder,
-	matches: [dynamic]int, // into COMMANDS, best first
+	matches: [dynamic]Match, // best first
 	sel:     int, // into matches
 	top:     int, // first match shown
 	shown:   int, // matches shown in the last layout, from top
@@ -115,13 +137,11 @@ palette_destroy :: proc(v: ^Viewer) {
 	delete(p.matches)
 }
 
-palette_open :: proc(v: ^Viewer) {
+palette_open :: proc(v: ^Viewer, mode: Palette_Mode) {
 	p := &v.palette
 	p.open = true
-	strings.builder_reset(&p.query)
-	rematch(v)
+	set_mode(v, mode)
 	_ = SDL.StartTextInput(v.window)
-	v.dirty = true
 }
 
 palette_close :: proc(v: ^Viewer) {
@@ -130,17 +150,33 @@ palette_close :: proc(v: ^Viewer) {
 	v.dirty = true
 }
 
+@(private = "file")
+set_mode :: proc(v: ^Viewer, mode: Palette_Mode) {
+	p := &v.palette
+	p.mode = mode
+	strings.builder_reset(&p.query)
+	rematch(v)
+	v.dirty = true
+}
+
 // A key while the palette is open.
 palette_key :: proc(v: ^Viewer, key: SDL.KeyboardEvent) {
 	p := &v.palette
 	cmd := key.mod & {.LGUI, .RGUI} != {}
 	ctrl := key.mod & {.LCTRL, .RCTRL} != {}
+	shift := key.mod & {.LSHIFT, .RSHIFT} != {}
 	#partial switch key.scancode {
 	case .ESCAPE:
 		palette_close(v)
 	case .P:
-		if cmd do palette_close(v)
-		else if ctrl do move(v, -1)
+		// Cmd+P or Cmd+Shift+P again closes; the other one switches.
+		if cmd {
+			want := Palette_Mode.Commands if shift else .Files
+			if want == p.mode do palette_close(v)
+			else do set_mode(v, want)
+		} else if ctrl {
+			move(v, -1)
+		}
 	case .N:
 		if ctrl do move(v, 1)
 	case .UP:
@@ -154,20 +190,29 @@ palette_key :: proc(v: ^Viewer, key: SDL.KeyboardEvent) {
 	case .RETURN, .KP_ENTER:
 		if p.sel < len(p.matches) do run(v, p.matches[p.sel])
 	case .BACKSPACE:
-		if cmd {
+		s := strings.to_string(p.query)
+		if s == "" {
+			if p.mode == .Commands do set_mode(v, .Files)
+		} else if cmd {
 			strings.builder_reset(&p.query)
+			rematch(v)
 		} else {
-			s := strings.to_string(p.query)
 			_, n := utf8.decode_last_rune_in_string(s)
 			resize(&p.query.buf, len(s) - n)
+			rematch(v)
 		}
-		rematch(v)
 	}
 	v.dirty = true
 }
 
-palette_text :: proc(v: ^Viewer, s: cstring) {
-	strings.write_string(&v.palette.query, string(s))
+palette_text :: proc(v: ^Viewer, cs: cstring) {
+	p := &v.palette
+	s := string(cs)
+	if p.mode == .Files && len(p.query.buf) == 0 && strings.has_prefix(s, ">") {
+		set_mode(v, .Commands)
+		s = s[1:]
+	}
+	strings.write_string(&p.query, s)
 	rematch(v)
 	v.dirty = true
 }
@@ -181,7 +226,7 @@ palette_motion :: proc(v: ^Viewer, x, y: f32) {
 	}
 }
 
-// A left click at x, y in points: runs the command under it, or closes the
+// A left click at x, y in points: runs the result under it, or closes the
 // palette when outside it.
 palette_click :: proc(v: ^Viewer, x, y: f32) {
 	p := &v.palette
@@ -210,10 +255,18 @@ palette_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) -> bool {
 }
 
 @(private = "file")
-run :: proc(v: ^Viewer, c: int) {
+run :: proc(v: ^Viewer, m: Match) {
 	palette_close(v)
-	if v.mode == .Grid && v.grid.dirty do grid_relayout(v)
-	COMMANDS[c].run(v)
+	switch m.kind {
+	case .Command:
+		if v.mode == .Grid && v.grid.dirty do grid_relayout(v)
+		COMMANDS[m.index].run(v)
+	case .Photo:
+		enter_image(v, int(v.list.pos[m.index]))
+	case .Folder:
+		if v.mode == .Image do enter_grid(v)
+		browse_show(v, v.list.dirs[m.index])
+	}
 	v.dirty = true
 }
 
@@ -229,7 +282,7 @@ move :: proc(v: ^Viewer, by: int) {
 	if p.sel >= p.top + PALETTE_ROWS do p.top = p.sel - PALETTE_ROWS + 1
 }
 
-// The match under the pointer in the last layout.
+// The result under the pointer in the last layout.
 @(private = "file")
 row_at :: proc(v: ^Viewer, down: bool) -> (int, bool) {
 	p := &v.palette
@@ -241,20 +294,51 @@ row_at :: proc(v: ^Viewer, down: bool) -> (int, bool) {
 }
 
 @(private = "file")
+Scored :: struct {
+	using m: Match,
+	score:   int,
+	length:  int,
+}
+
+@(private = "file")
 rematch :: proc(v: ^Viewer) {
 	p := &v.palette
-	Scored :: struct {
-		cmd, score: int,
-	}
 	q := strings.to_lower(strings.to_string(p.query), context.temp_allocator)
 	found := make([dynamic]Scored, context.temp_allocator)
-	for c, i in COMMANDS {
-		if c.can != nil && !c.can(v) do continue
-		if score, ok := fuzzy(c.name, q); ok do append(&found, Scored{i, score})
+	switch p.mode {
+	case .Commands:
+		for c, i in COMMANDS {
+			if c.can != nil && !c.can(v) do continue
+			if score, ok := fuzzy(c.name, q); ok do append(&found, Scored{{.Command, i}, score, len(c.name)})
+		}
+	case .Files:
+		if v.list == nil do break
+		for d, i in v.list.dirs {
+			if score, ok := fuzzy(d, q); ok do append(&found, Scored{{.Folder, i}, score, len(d)})
+		}
+		// Before anything is typed, only folders: listing every photo says nothing.
+		if q != "" {
+			for e, i in v.list.entries {
+				if score, ok := fuzzy(e.name, q); ok do append(&found, Scored{{.Photo, i}, score, len(e.name)})
+			}
+		}
 	}
-	slice.stable_sort_by(found[:], proc(a, b: Scored) -> bool {return a.score > b.score})
+	if q == "" {
+		// Commands in table order, folders in list order.
+		slice.stable_sort_by(found[:], proc(a, b: Scored) -> bool {return a.score > b.score})
+	} else {
+		// Shorter names first among equal scores: closer to what was typed.
+		slice.sort_by(found[:], proc(a, b: Scored) -> bool {
+			if a.score != b.score do return a.score > b.score
+			if a.length != b.length do return a.length < b.length
+			return a.index < b.index
+		})
+	}
 	clear(&p.matches)
-	for f in found do append(&p.matches, f.cmd)
+	for f, i in found {
+		if p.mode == .Files && i == PALETTE_MAX_FILES do break
+		append(&p.matches, f.m)
+	}
 	p.sel, p.top, p.wheel = 0, 0, 0
 }
 
@@ -269,7 +353,7 @@ fuzzy :: proc(name, q: string) -> (score: int, ok: bool) {
 		if 'A' <= c && c <= 'Z' do c += 'a' - 'A'
 		if c != q[j] do continue
 		score += 1
-		if i == 0 || name[i - 1] == ' ' || name[i - 1] == ':' || name[i - 1] == '-' do score += 8
+		if i == 0 || strings.index_byte(" :-_./", name[i - 1]) >= 0 do score += 8
 		if prev == i - 1 do score += 4
 		prev = i
 		j += 1
@@ -283,6 +367,7 @@ layout_palette :: proc(v: ^Viewer) {
 	p := &v.palette
 	if !p.open do return
 	scale := v.pix_w / v.pts_w
+	width := min(PALETTE_W, v.pts_w - 32)
 	ui.layer_begin(&p.layer, v.pts_w, v.pts_h, scale, p.pointer, false)
 	if clay.UI()({
 		layout = {
@@ -295,7 +380,7 @@ layout_palette :: proc(v: ^Viewer) {
 		if clay.UI()({
 			id = clay.ID("palette"),
 			layout = {
-				sizing = {width = clay.SizingFixed(min(PALETTE_W, v.pts_w - 32))},
+				sizing = {width = clay.SizingFixed(width)},
 				layoutDirection = .TopToBottom,
 				padding = clay.PaddingAll(PALETTE_PAD),
 			},
@@ -311,10 +396,21 @@ layout_palette :: proc(v: ^Viewer) {
 			p.top = clamp(p.top, 0, max(0, len(p.matches) - PALETTE_ROWS))
 			p.shown = min(PALETTE_ROWS, len(p.matches) - p.top)
 			if clay.UI()({layout = {layoutDirection = .TopToBottom, sizing = {width = clay.SizingGrow({})}, padding = {top = PALETTE_PAD}}}) {
-				for i in p.top ..< p.top + p.shown do layout_row(v, i)
+				// Inside the panel's and the row's padding.
+				room := width - 2 * PALETTE_PAD - 24
+				for i in p.top ..< p.top + p.shown do layout_row(v, i, room)
 				if len(p.matches) == 0 {
+					empty: string
+					switch {
+					case p.mode == .Commands:
+						empty = "No matching commands"
+					case v.list == nil:
+						empty = "Still reading folders…"
+					case:
+						empty = "No matching photos or folders"
+					}
 					if clay.UI()({layout = {sizing = {height = clay.SizingFixed(PALETTE_ROW_H)}, padding = {left = 12}, childAlignment = {y = .Center}}}) {
-						clay.Text("No matching commands", path_text(PALETTE_TEXT, ui.FAINT))
+						clay.TextDynamic(empty, path_text(PALETTE_TEXT, ui.FAINT))
 					}
 				}
 			}
@@ -325,7 +421,8 @@ layout_palette :: proc(v: ^Viewer) {
 
 @(private = "file")
 layout_input :: proc(v: ^Viewer) {
-	q := strings.to_string(v.palette.query)
+	p := &v.palette
+	q := strings.to_string(p.query)
 	if clay.UI()({
 		layout = {
 			sizing = {clay.SizingGrow({}), clay.SizingFixed(PALETTE_INPUT_H)},
@@ -333,31 +430,71 @@ layout_input :: proc(v: ^Viewer) {
 			childAlignment = {y = .Center},
 		},
 	}) {
+		if p.mode == .Commands {
+			if clay.UI()({
+				layout = {sizing = {clay.SizingFixed(28), clay.SizingFixed(24)}, childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = PALETTE_CHIP,
+				cornerRadius = clay.CornerRadiusAll(6),
+			}) {
+				path_icon(.Chevron_Right, 18, ui.FG)
+			}
+			if clay.UI()({layout = {sizing = {width = clay.SizingFixed(8)}}}) {}
+		}
 		if q != "" do clay.TextDynamic(q, path_text(PALETTE_TEXT + 1, ui.FG))
 		if clay.UI()({
 			layout = {sizing = {clay.SizingFixed(2), clay.SizingFixed(20)}},
 			backgroundColor = ui.ACCENT,
 		}) {}
-		if q == "" do clay.Text(" Type a command", path_text(PALETTE_TEXT + 1, ui.FAINT))
+		if q == "" {
+			hint := " Type a command" if p.mode == .Commands else " Search photos and folders, or > for commands"
+			clay.TextDynamic(hint, path_text(PALETTE_TEXT + 1, ui.FAINT))
+		}
 	}
 }
 
+// Row i of the results, its contents in `room` points.
 @(private = "file")
-layout_row :: proc(v: ^Viewer, i: int) {
+layout_row :: proc(v: ^Viewer, i: int, room: f32) {
 	p := &v.palette
-	c := COMMANDS[p.matches[i]]
+	m := p.matches[i]
 	if clay.UI()({
 		id = clay.ID("palette_row", u32(i)),
 		layout = {
 			sizing = {clay.SizingGrow({}), clay.SizingFixed(PALETTE_ROW_H)},
 			padding = {left = 12, right = 12},
+			childGap = 8,
 			childAlignment = {y = .Center},
 		},
 		backgroundColor = PALETTE_SEL if i == p.sel else {},
 		cornerRadius = clay.CornerRadiusAll(7),
 	}) {
-		clay.TextDynamic(c.name, path_text(PALETTE_TEXT, ui.FG))
+		name, detail: string
+		switch m.kind {
+		case .Command:
+			c := COMMANDS[m.index]
+			clay.TextDynamic(c.name, path_text(PALETTE_TEXT, ui.FG))
+			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+			if c.keys != "" do clay.TextDynamic(c.keys, path_text(PALETTE_KEYS_TEXT, ui.DIM))
+			return
+		case .Photo:
+			e := v.list.entries[m.index]
+			name, detail = e.name, v.list.dirs[e.dir]
+		case .Folder:
+			d := v.list.dirs[m.index]
+			name, detail = filepath.base(d), filepath.dir(d)
+		}
+		// The name, then where it is, cut at the left to fit.
+		scale := v.pix_w / v.pts_w
+		icon_w :: 16
+		if clay.UI()({layout = {sizing = {width = clay.SizingFixed(icon_w)}, childAlignment = {x = .Center}}}) {
+			if m.kind == .Folder do path_icon(.Folder, 15, ui.DIM)
+		}
+		avail := room - icon_w - 8
+		name_w := min(path_width(v, name, PALETTE_TEXT, .Medium), avail * 0.6)
+		name = ui.fit_right(&v.text, name, math.round(PALETTE_TEXT * scale), name_w * scale, .Medium)
+		clay.TextDynamic(name, path_text(PALETTE_TEXT, ui.FG))
 		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
-		if c.keys != "" do clay.TextDynamic(c.keys, path_text(PALETTE_KEYS_TEXT, ui.DIM))
+		detail = ui.fit_left(&v.text, detail, math.round(PALETTE_KEYS_TEXT * scale), (avail - name_w - 16) * scale, .Medium)
+		clay.TextDynamic(detail, path_text(PALETTE_KEYS_TEXT, ui.DIM))
 	}
 }

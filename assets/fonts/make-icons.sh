@@ -3,6 +3,7 @@
 # cut from lucide-static's icon font. Add a codepoint here and to ui.Icon.
 #   e0f5 house
 #   e06e chevron-left
+#   e06f chevron-right
 #   e0f9 info
 #   e1b2 x
 #   e111 map-pin
@@ -14,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 version=1.84.0
-codepoints=U+E0F5,U+E06E,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C,U+E0D7,U+E29A,U+E148
+codepoints=U+E0F5,U+E06E,U+E06F,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C,U+E0D7,U+E29A,U+E148
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -sSfL -o "$tmp/lucide.ttf" "https://unpkg.com/lucide-static@$version/font/lucide.ttf"

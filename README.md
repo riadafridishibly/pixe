@@ -159,7 +159,15 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 
 ### Command palette
 
-`Cmd` + `P` (or `Ctrl` + `P`) opens a list of the commands that apply right now, with their shortcuts. Type to filter it, `↑` `↓` (or `Ctrl` + `P` / `Ctrl` + `N`) to choose, `Enter` or a click to run, `Esc` or a click outside to close.
+| Input | Action |
+|---|---|
+| `Cmd` + `P` | Search photos and folders by name. `Enter` opens a photo, or shows a folder in the folder view |
+| `Cmd` + `Shift` + `P`, or `>` in an empty search | Commands that apply right now, with their shortcuts. `Backspace` in an empty field goes back to search |
+| `↑` `↓`, `Ctrl` + `P` / `Ctrl` + `N` | Choose |
+| `Enter`, click | Open or run |
+| `Esc`, click outside | Close |
+
+`Ctrl` works in place of `Cmd`. Matching is fuzzy: the typed letters in order, ranked higher at the start of words.
 
 ## Development
 
