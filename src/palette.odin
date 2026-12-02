@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import "clay"
+import "fuzzy"
 import "platform"
 import "ui"
 import SDL "vendor:sdl3"
@@ -14,7 +15,8 @@ import SDL "vendor:sdl3"
 // library, Cmd+Shift+P the commands that apply right now. Typing ">" into an
 // empty search switches to commands, shown as a ">" chip before the text, and
 // Backspace in an empty field switches back. Results are filtered and ranked
-// by a fuzzy match on what is typed. Enter or a click opens the photo or
+// by a fuzzy match on what is typed, scored like fzf (the fuzzy package):
+// photos by name, folders by path. Enter or a click opens the photo or
 // folder or runs the command, Esc or a click outside closes the palette.
 // While open it takes all keyboard, pointer and scroll input.
 //
@@ -61,6 +63,12 @@ Palette :: struct {
 	mode:    Palette_Mode,
 	query:   strings.Builder,
 	matches: [dynamic]Match, // best first
+	matcher: fuzzy.Matcher,
+	// The photos that matched `searched`. Typing on narrows these instead of
+	// going through every photo again.
+	hits:     [dynamic]u32, // entry ids
+	searched: strings.Builder,
+	hits_ok:  bool,
 	sel:     int, // into matches
 	top:     int, // first match shown
 	shown:   int, // matches shown in the last layout, from top
@@ -136,6 +144,9 @@ palette_destroy :: proc(v: ^Viewer) {
 	ui.layer_destroy(&p.layer)
 	strings.builder_destroy(&p.query)
 	delete(p.matches)
+	fuzzy.destroy(&p.matcher)
+	delete(p.hits)
+	strings.builder_destroy(&p.searched)
 }
 
 palette_open :: proc(v: ^Viewer, mode: Palette_Mode) {
@@ -155,6 +166,7 @@ palette_close :: proc(v: ^Viewer) {
 set_mode :: proc(v: ^Viewer, mode: Palette_Mode) {
 	p := &v.palette
 	p.mode = mode
+	p.hits_ok = false
 	strings.builder_reset(&p.query)
 	rematch(v)
 	v.dirty = true
@@ -304,25 +316,50 @@ Scored :: struct {
 @(private = "file")
 rematch :: proc(v: ^Viewer) {
 	p := &v.palette
-	q := strings.to_lower(strings.to_string(p.query), context.temp_allocator)
+	q := strings.to_string(p.query)
+	fm := &p.matcher
+	fuzzy.set_query(fm, q)
 	found := make([dynamic]Scored, context.temp_allocator)
 	switch p.mode {
 	case .Commands:
 		for c, i in COMMANDS {
 			if c.can != nil && !c.can(v) do continue
-			if score, ok := fuzzy(c.name, q); ok do append(&found, Scored{{.Command, i}, score, len(c.name)})
+			if score, ok := fuzzy.score(fm, c.name); ok do append(&found, Scored{{.Command, i}, score, len(c.name)})
 		}
 	case .Files:
 		if v.list == nil do break
 		for d, i in v.list.dirs {
-			if score, ok := fuzzy(d, q); ok do append(&found, Scored{{.Folder, i}, score, len(d)})
+			if score, ok := fuzzy.score(fm, d); ok do append(&found, Scored{{.Folder, i}, score, len(d)})
 		}
 		// Before anything is typed, only folders: listing every photo says nothing.
-		if q != "" {
+		if q == "" {
+			p.hits_ok = false
+			break
+		}
+		// What matches the query also matches any start of it.
+		if p.hits_ok && strings.has_prefix(q, strings.to_string(p.searched)) {
+			kept := 0
+			for id in p.hits {
+				e := v.list.entries[id]
+				if score, ok := fuzzy.score(fm, e.name); ok {
+					append(&found, Scored{{.Photo, int(id)}, score, len(e.name)})
+					p.hits[kept] = id
+					kept += 1
+				}
+			}
+			resize(&p.hits, kept)
+		} else {
+			clear(&p.hits)
 			for e, i in v.list.entries {
-				if score, ok := fuzzy(e.name, q); ok do append(&found, Scored{{.Photo, i}, score, len(e.name)})
+				if score, ok := fuzzy.score(fm, e.name); ok {
+					append(&found, Scored{{.Photo, i}, score, len(e.name)})
+					append(&p.hits, u32(i))
+				}
 			}
 		}
+		p.hits_ok = true
+		strings.builder_reset(&p.searched)
+		strings.write_string(&p.searched, q)
 	}
 	if q == "" {
 		// Commands in table order, folders in list order.
@@ -341,25 +378,6 @@ rematch :: proc(v: ^Viewer) {
 		append(&p.matches, f.m)
 	}
 	p.sel, p.top, p.wheel = 0, 0, 0
-}
-
-// Whether every character of `q` (lowercase) appears in `name` in order,
-// and how well: matches at the start of words and runs of matches score
-// higher. Empty `q` matches everything equally.
-@(private = "file")
-fuzzy :: proc(name, q: string) -> (score: int, ok: bool) {
-	j, prev := 0, -2
-	for i := 0; i < len(name) && j < len(q); i += 1 {
-		c := name[i]
-		if 'A' <= c && c <= 'Z' do c += 'a' - 'A'
-		if c != q[j] do continue
-		score += 1
-		if i == 0 || strings.index_byte(" :-_./", name[i - 1]) >= 0 do score += 8
-		if prev == i - 1 do score += 4
-		prev = i
-		j += 1
-	}
-	return score, j == len(q)
 }
 
 // Lays out the palette and queues its drawing, over everything else. Call

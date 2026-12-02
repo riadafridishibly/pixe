@@ -167,7 +167,7 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 | `Enter`, click | Open or run |
 | `Esc`, click outside | Close |
 
-`Ctrl` works in place of `Cmd`. Matching is fuzzy: the typed letters in order, ranked higher at the start of words.
+`Ctrl` works in place of `Cmd`. Matching is fuzzy and scored like fzf: the typed letters in order, ranked higher when they run together or start a word. Photos match by name, folders by path.
 
 ## Development
 
