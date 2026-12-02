@@ -1,5 +1,6 @@
 package main
 
+import "color"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -19,8 +20,13 @@ import SDL "vendor:sdl3"
 // texture when the frame is due, and the main loop's wait ends then rather
 // than redrawing every display refresh.
 //
-// One on another machine plays in image mode only: the player asks the
+// A GIF on another machine plays in image mode only: the player asks the
 // host for the file and starts once it is here, showing the preview until then.
+// A WebP there doesn't play: most are still images, and only the whole file
+// would tell.
+//
+// Frames of a file with an ICC profile are converted to sRGB here, as
+// thumbnails are, and drawn without the slot's or thumbnail's transform.
 
 // Delays of 10 ms or less show for 100 ms, as browsers do: many GIFs rely on it.
 ANIM_MIN_DELAY_MS :: 11
@@ -57,6 +63,8 @@ Gif_Player :: struct {
 	data:      []u8, // read by the task, or from the host before it starts
 	anim:      ^decode.Anim,
 	canvas:    []u8,
+	profile:   color.Profile,
+	scratch:   [dynamic]u8, // a frame's dirty area, converted to sRGB
 }
 
 // Plays what target picks when it is a GIF or WebP. It starts once the strip or
@@ -75,7 +83,7 @@ gif_player_sync :: proc(v: ^Viewer) {
 		if t, ok := v.grid.thumbs[id]; !ok || t.tex.handle == nil do return
 	}
 	on_host := !v.scanning && library.is_remote(v.list, id)
-	if on_host && (v.mode != .Image || v.list.entries[id].size > GIF_REMOTE_MAX_BYTES) do return
+	if on_host && (v.mode != .Image || library.is_webp(v.list.entries[id].name) || v.list.entries[id].size > GIF_REMOTE_MAX_BYTES) do return
 	path := path_of(v, id)
 	if !library.is_gif(path) && !library.is_webp(path) {
 		delete(path)
@@ -275,6 +283,8 @@ quitting :: proc(p: ^Gif_Player) -> bool {
 next_frame :: proc(p: ^Gif_Player) -> (f: decode.Anim_Frame, s: gfx.Staging, done: bool) {
 	if p.anim == nil {
 		if p.data == nil {
+			// Most WebPs are still: don't read the whole file to find out.
+			if library.is_webp(p.path) && !decode.webp_file_animated(p.path) do return {}, {}, true
 			err: os.Error
 			p.data, err = os.read_entire_file(p.path, context.allocator)
 			if err != nil do return {}, {}, true
@@ -283,6 +293,7 @@ next_frame :: proc(p: ^Gif_Player) -> (f: decode.Anim_Frame, s: gfx.Staging, don
 		p.anim, ok = decode.anim_open(p.data)
 		if !ok || max(p.anim.w, p.anim.h) > gfx.MAX_TEXTURE_PX do return {}, {}, true
 		p.canvas = make([]u8, p.anim.w * p.anim.h * 4)
+		p.profile = color.lookup(p.anim.icc)
 	}
 	ok: bool
 	f, ok = decode.anim_next(p.anim, p.canvas)
@@ -296,8 +307,19 @@ next_frame :: proc(p: ^Gif_Player) -> (f: decode.Anim_Frame, s: gfx.Staging, don
 	mapped: []u8
 	s, mapped, ok = gfx.staging_create(p.device, r.w, r.h)
 	if !ok do return {}, {}, true
+	// Converted in a copy: the canvas keeps the file's colors for the next
+	// frame, and `mapped` is upload memory, slow to read back.
+	out := mapped
+	if p.profile.status == .Gpu || p.profile.status == .Cpu {
+		resize(&p.scratch, r.w * r.h * 4)
+		out = p.scratch[:]
+	}
 	w := p.anim.w
-	for y in 0 ..< r.h do copy(mapped[y * r.w * 4:][:r.w * 4], p.canvas[((r.y + y) * w + r.x) * 4:][:r.w * 4])
+	for y in 0 ..< r.h do copy(out[y * r.w * 4:][:r.w * 4], p.canvas[((r.y + y) * w + r.x) * 4:][:r.w * 4])
+	if raw_data(out) != raw_data(mapped) {
+		color.to_srgb(p.profile, out)
+		copy(mapped, out)
+	}
 	gfx.staging_unmap(p.device, s)
 	return f, s, false
 }
@@ -307,6 +329,7 @@ player_free :: proc(p: ^Gif_Player) {
 	gfx.staging_release(p.device, &p.staging)
 	decode.anim_destroy(p.anim)
 	delete(p.canvas)
+	delete(p.scratch)
 	delete(p.data)
 	delete(p.path)
 	free(p)

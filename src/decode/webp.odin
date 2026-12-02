@@ -1,6 +1,7 @@
 package decode
 
 import "core:c"
+import "core:os"
 import "core:slice"
 import "core:strings"
 
@@ -140,7 +141,7 @@ webp_open_data :: proc(data: []u8, max_px := 0, limit_px := 0, by_short := false
 	}
 	img.w, img.h = fit_size(img.src_w, img.src_h, max_px, limit_px, by_short)
 	img.alpha = f.has_alpha != 0
-	img.icc = webp_icc(data)
+	if icc := webp_icc(data); icc != nil do img.icc = slice.clone(icc)
 	return img, .None, ""
 }
 
@@ -186,6 +187,18 @@ webp_first_frame :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string)
 		return .Decode, strings.clone("couldn't shrink the image")
 	}
 	return .None, ""
+}
+
+// Whether the WebP at `path` is an animation, from its first bytes, which
+// hold the VP8X chunk's flag; false if it can't be read.
+webp_file_animated :: proc(path: string) -> bool {
+	f, err := os.open(path)
+	if err != nil do return false
+	defer os.close(f)
+	head: [64]u8
+	n, _ := os.read_at(f, head[:], 0)
+	features, _ := webp_features(head[:max(n, 0)])
+	return features.has_animation != 0
 }
 
 // An animation's decoder and canvas, which libwebp owns.
@@ -242,9 +255,9 @@ webp_anim_rewind :: proc(a: ^Webp_Anim) {
 	a.time = 0
 }
 
-// The ICCP chunk's contents, owned; nil if there is none. It comes before
-// the image data, so the walk stops there.
-@(private = "file")
+// The ICCP chunk's contents, within `data`; nil if there is none. It comes
+// before the image data, so the walk stops there.
+@(private)
 webp_icc :: proc(data: []u8) -> []u8 {
 	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" do return nil
 	i := 12
@@ -254,7 +267,7 @@ webp_icc :: proc(data: []u8) -> []u8 {
 		switch string(data[i:i + 4]) {
 		case "ICCP":
 			if n == 0 do return nil
-			return slice.clone(data[i + 8:][:n])
+			return data[i + 8:][:n]
 		case "VP8 ", "VP8L", "ANIM", "ANMF":
 			return nil
 		}
@@ -268,6 +281,9 @@ webp_status :: proc(s: c.int) -> string {
 	switch s {
 	case 1:
 		return strings.clone("out of memory")
+	case 2:
+		// Also what a libwebp with another ABI version returns.
+		return strings.clone("invalid parameter, or a libwebp version pixe wasn't built for")
 	case 3:
 		return strings.clone("bitstream error")
 	case 4:

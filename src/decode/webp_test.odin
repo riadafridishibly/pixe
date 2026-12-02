@@ -78,9 +78,10 @@ Anim_Spec :: struct {
 }
 
 @(private = "file")
-make_anim :: proc(w, h: int, frames: []Anim_Spec) -> []u8 {
+make_anim :: proc(w, h: int, frames: []Anim_Spec, icc: []u8 = nil) -> []u8 {
 	body := make([dynamic]u8, context.temp_allocator)
-	vp8x(&body, VP8X_ANIM | VP8X_ALPHA, w, h)
+	vp8x(&body, VP8X_ANIM | VP8X_ALPHA | (VP8X_ICC if icc != nil else 0), w, h)
+	if icc != nil do chunk(&body, "ICCP", icc)
 	anim := make([dynamic]u8, context.temp_allocator)
 	put_le(&anim, 0, 4) // background
 	put_le(&anim, 0, 2) // loop forever
@@ -173,6 +174,7 @@ webp_icc_and_header :: proc(t: ^testing.T) {
 	path := fmt.tprintf("%s/pixe-webp-test.webp", dir)
 	testing.expect(t, os.write_entire_file(path, data) == nil)
 	defer os.remove(path)
+	testing.expect(t, !webp_file_animated(path))
 	buf := make([]u8, 16 << 10)
 	defer delete(buf)
 	hdr, hok, io_error := image_header(path, buf)
@@ -193,7 +195,15 @@ webp_icc_and_header :: proc(t: ^testing.T) {
 webp_animation :: proc(t: ^testing.T) {
 	red := []u8{255, 0, 0, 255, 255, 0, 0, 255}
 	blue := []u8{0, 0, 255, 255}
-	data := make_anim(2, 1, {{0, 0, 2, 1, red, 50}, {0, 0, 1, 1, blue, 0}})
+	profile := []u8{'p', 'r', 'o', 'f'}
+	data := make_anim(2, 1, {{0, 0, 2, 1, red, 50}, {0, 0, 1, 1, blue, 0}}, profile)
+
+	// The player checks the flag before reading the whole file.
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-webp-anim-test.webp", dir)
+	testing.expect(t, os.write_entire_file(path, data) == nil)
+	defer os.remove(path)
+	testing.expect(t, webp_file_animated(path))
 
 	// Thumbnails and image mode get the first frame.
 	img, pixels, ok := open_and_decode(t, data)
@@ -204,6 +214,7 @@ webp_animation :: proc(t: ^testing.T) {
 	defer anim_destroy(a)
 	if !testing.expect(t, aok) do return
 	testing.expect(t, a.w == 2 && a.h == 1)
+	testing.expect(t, slice.equal(a.icc, profile))
 	canvas := make([]u8, 2 * 1 * 4, context.temp_allocator)
 	for _ in 0 ..< 2 {
 		f, fok := anim_next(a, canvas)

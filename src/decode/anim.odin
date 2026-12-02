@@ -6,6 +6,7 @@ package decode
 Anim :: struct {
 	w, h:  int,
 	frame: int, // frames drawn since the start
+	icc:   []u8, // embedded ICC profile, within the file's data; nil if there is none
 	gif:   ^Gif,
 	webp:  Webp_Anim,
 }
@@ -37,7 +38,7 @@ anim_open :: proc(data: []u8) -> (a: ^Anim, ok: bool) {
 			return nil, false
 		}
 		a = new(Anim)
-		a^ = {w = w.w, h = w.h, webp = w}
+		a^ = {w = w.w, h = w.h, icc = webp_icc(data), webp = w}
 	case:
 		return nil, false
 	}

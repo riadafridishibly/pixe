@@ -1113,7 +1113,7 @@ draw_image :: proc(v: ^Viewer, d: Draw) {
 	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
 	tex, _, xf := slot_texture(s)
-	if t, playing := gif_player_texture(v, id_at(v, d.pos)); playing do tex = t
+	if t, playing := gif_player_texture(v, id_at(v, d.pos)); playing do tex, xf = t, nil // frames are sRGB
 	gfx.draw_quad(&v.r, tex, rect, d.opacity, uv, xf)
 }
 
