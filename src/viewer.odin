@@ -393,6 +393,7 @@ poll_scan :: proc(v: ^Viewer) {
 	}
 	if v.mode == .Image do refresh_neighbors(v)
 	set_title(v)
+	palette_refresh(v)
 	resize(&v.grid.aspects, len(v.list.entries))
 	if c := v.cache; c != nil {
 		// Before the first layout, so known images never show as squares.
@@ -501,7 +502,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
 		if v.palette.open {
-			if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do palette_click(v, ev.button.x, ev.button.y)
+			if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 {
+				// The second click of a double click here isn't one on the image.
+				v.click_mode = .Grid
+				palette_click(v, ev.button.x, ev.button.y)
+			}
 			return !v.quit
 		}
 		// The mode each pair of fast left clicks began in.
@@ -541,10 +546,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		if v.mode != v.pinch_mode do break
+		if v.palette.open || v.mode != v.pinch_mode do break
 		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
 		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
+		if v.palette.open do break
 		if v.mode == .Image && v.pinch_mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {

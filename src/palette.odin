@@ -132,7 +132,7 @@ COMMANDS := [?]Command {
 	{"Highlights: Rebuild", "", raw_shown, proc(v: ^Viewer) {a := v.adjust; a.highlights = .Reconstruct; set_adjust(v, a)}},
 	{"Reset develop settings", "", proc(v: ^Viewer) -> bool {return raw_shown(v) && v.adjust != {}}, proc(v: ^Viewer) {set_adjust(v, {})}},
 	{"Toggle fullscreen", "F", nil, toggle_fullscreen},
-	{"Quit", "Q", nil, proc(v: ^Viewer) {v.quit = true}},
+	{"Quit", "⌘Q", nil, proc(v: ^Viewer) {v.quit = true}},
 }
 
 palette_init :: proc(v: ^Viewer) -> bool {
@@ -159,6 +159,15 @@ palette_open :: proc(v: ^Viewer, mode: Palette_Mode) {
 palette_close :: proc(v: ^Viewer) {
 	v.palette.open = false
 	_ = SDL.StopTextInput(v.window)
+	v.dirty = true
+}
+
+// The library changed under the open palette: match again.
+palette_refresh :: proc(v: ^Viewer) {
+	p := &v.palette
+	if !p.open do return
+	p.hits_ok = false
+	rematch(v)
 	v.dirty = true
 }
 
@@ -262,6 +271,7 @@ palette_scroll :: proc(v: ^Viewer, se: platform.Scroll_Event) -> bool {
 	if rows != 0 {
 		p.wheel -= f32(rows) * PALETTE_ROW_H
 		p.top = clamp(p.top - rows, 0, max(0, len(p.matches) - PALETTE_ROWS))
+		p.sel = clamp(p.sel, p.top, p.top + PALETTE_ROWS - 1)
 		v.dirty = true
 	}
 	return true
@@ -272,9 +282,13 @@ run :: proc(v: ^Viewer, m: Match) {
 	palette_close(v)
 	switch m.kind {
 	case .Command:
+		c := COMMANDS[m.index]
+		if c.can != nil && !c.can(v) do break
 		if v.mode == .Grid && v.grid.dirty do grid_relayout(v)
-		COMMANDS[m.index].run(v)
+		c.run(v)
 	case .Photo:
+		// From image mode, the strip may still be sliding to the last image.
+		if v.mode == .Image do stop_strip(v)
 		enter_image(v, int(v.list.pos[m.index]))
 	case .Folder:
 		if v.mode == .Image do enter_grid(v)
@@ -300,7 +314,7 @@ move :: proc(v: ^Viewer, by: int) {
 row_at :: proc(v: ^Viewer, down: bool) -> (int, bool) {
 	p := &v.palette
 	ui.layer_pointer(&p.layer, p.pointer, down)
-	for i in p.top ..< p.top + p.shown {
+	for i in p.top ..< min(p.top + p.shown, len(p.matches)) {
 		if clay.PointerOver(clay.ID("palette_row", u32(i))) do return i, true
 	}
 	return 0, false
@@ -378,6 +392,7 @@ rematch :: proc(v: ^Viewer) {
 		append(&p.matches, f.m)
 	}
 	p.sel, p.top, p.wheel = 0, 0, 0
+	p.shown = 0 // the last layout's rows are other results now
 }
 
 // Lays out the palette and queues its drawing, over everything else. Call
