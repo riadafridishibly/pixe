@@ -402,6 +402,11 @@ poll_scan :: proc(v: ^Viewer) {
 	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
 }
 
+toggle_fullscreen :: proc(v: ^Viewer) {
+	on := SDL.GetWindowFlags(v.window) & {.FULLSCREEN} != {}
+	if !SDL.SetWindowFullscreen(v.window, !on) do log.errorf("SetWindowFullscreen: %s", SDL.GetError())
+}
+
 @(private = "file")
 handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	#partial switch ev.type {
@@ -427,6 +432,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
 		shift := ev.key.mod & {.LSHIFT, .RSHIFT} != {}
+		// Fullscreen in both modes, and while the scan runs. Shift+F belongs to the grid.
+		if ev.key.scancode == .F && !shift {
+			if !ev.key.repeat do toggle_fullscreen(v)
+			return true
+		}
 		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {

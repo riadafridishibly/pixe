@@ -130,6 +130,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `b` | Folder view on / off: one folder at a time, its subfolders as tiles, a clickable path on top |
 | `Enter`, `Cmd` + `↓` | Folder view: open the selected folder or image |
 | `Esc`, `Backspace`, `Cmd` + `↑`, click a path segment | Folder view: up a folder (`Esc` does nothing outside it) |
+| `f` | Fullscreen on / off |
 | `q` | Quit |
 
 ### Image
@@ -151,6 +152,7 @@ Image sizes and thumbnails are cached on disk between launches:
 | `Space` / `Backspace` | Next / previous image |
 | `Cmd` + `C` / `Cmd` + `Option` + `C` | Copy the image (decoded at full size, upright, with its color profile) / copy its path. Also buttons in the info drawer |
 | `i`, click (i) | Info drawer: file name, folder, size, date, type, color, and from the EXIF the camera, lens, exposure, date taken and location (open it in Google Maps, or copy the link). `Esc` closes it |
+| `f` | Fullscreen on / off |
 | `Enter`, `Esc` / `q`, click Library | Back to the grid. `q` quits when there is no grid yet: while folders are still being read, or when only one image was opened. `Esc` never quits |
 
 The buttons show when the mouse moves and fade after it rests for two seconds.
