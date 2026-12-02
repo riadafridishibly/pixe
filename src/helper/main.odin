@@ -47,8 +47,8 @@ usage :: proc() -> ! {
 scan :: proc(arg: string, flags: []string) -> ! {
 	s := library.Scanner{recursive = true}
 	for f in flags do if !library.parse_scan_flag(f, &s) do usage()
-	raw, ok := hex.decode(transmute([]u8)arg)
-	if !ok {
+	raw, herr := hex.decode(transmute([]u8)arg)
+	if herr != nil {
 		fmt.eprintln("pixe-remote: bad folder argument")
 		os.exit(2)
 	}
