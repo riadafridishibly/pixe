@@ -342,7 +342,7 @@ is_animating :: proc(v: ^Viewer) -> bool {
 remote_done :: proc(data: rawptr, r: ^remote.Result) {
 	v := (^Viewer)(data)
 	if r.original {
-		gif_inbox_post(v, r.id, r.data)
+		gif_inbox_post(v, r.id, r.seq, r.data)
 		return
 	}
 	if r.err == .None && !r.skipped {

@@ -31,6 +31,10 @@ Remote :: struct {
 	last:   Remote_Counts, // the helper's latest counts
 }
 
+// The longest string a record may carry, such as an original file; a longer
+// one ends the stream.
+MAX_RECORD_STR :: 64 << 20
+
 // The helper's first bytes. The number changes with the record format, and
 // is part of the build hash that names the helper on the host anyway.
 REMOTE_MAGIC :: "pixe-remote 4\n"
@@ -328,7 +332,7 @@ get_str :: proc(br: ^bufio.Reader, ok: ^bool) -> string {
 		return ""
 	}
 	n := int(endian.unchecked_get_u32le(buf[:]))
-	if n > 64 << 20 {
+	if n > MAX_RECORD_STR {
 		ok^ = false
 		return ""
 	}

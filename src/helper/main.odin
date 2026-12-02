@@ -147,7 +147,11 @@ make_thumbs :: proc() {
 		case .Original:
 			rerr: os.Error
 			t.jpeg, rerr = os.read_entire_file(req.path, context.allocator)
-			if rerr != nil do err, detail = .Read, strings.clone(os.error_string(rerr))
+			if rerr != nil {
+				err, detail = .Read, strings.clone(os.error_string(rerr))
+			} else if len(t.jpeg) > library.MAX_RECORD_STR {
+				err = .Too_Large // pixe would refuse the record and the session with it
+			}
 		}
 		if err == .None && t.jpeg == nil do err, detail = .Decode, strings.clone("couldn't compress the image")
 		library.write_thumb_result(&out, {

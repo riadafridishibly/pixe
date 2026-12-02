@@ -29,8 +29,10 @@ PREVIEW_QUALITY :: 85
 
 // A request is over: a thumbnail is in the disk cache (err .None), a preview
 // or an original is in `data`, it failed, or it was `skipped` because it was
-// no longer wanted when its turn came. id, pos, px and raw are as requested.
+// no longer wanted when its turn came. id, pos, px and raw are as requested;
+// seq is what request_original returned.
 Result :: struct {
+	seq:         int,
 	id, pos, px: int,
 	preview:     bool,
 	original:    bool,
@@ -81,7 +83,7 @@ Request :: struct {
 
 @(private = "file")
 result_of :: proc(r: Request) -> Result {
-	return {id = r.id, pos = r.pos, px = r.px, preview = r.kind == .Preview, original = r.kind == .Original, raw = r.raw}
+	return {seq = r.seq, id = r.id, pos = r.pos, px = r.px, preview = r.kind == .Preview, original = r.kind == .Original, raw = r.raw}
 }
 
 // Where results go; before the first request. Without a cache there is
@@ -105,34 +107,36 @@ request_preview :: proc(c: ^Conn, id, pos, px: int, raw: bool, path: string) {
 }
 
 // Asks for the file of entry `id` itself, at view position `pos`, as for
-// request_preview.
-request_original :: proc(c: ^Conn, id, pos: int, path: string) {
-	request(c, {id = id, pos = pos, kind = .Original}, path)
+// request_preview. Returns the seq its Result will carry, to tell it from
+// an earlier request's for the same entry.
+request_original :: proc(c: ^Conn, id, pos: int, path: string) -> (seq: int) {
+	return request(c, {id = id, pos = pos, kind = .Original}, path)
 }
 
 @(private = "file")
-request :: proc(c: ^Conn, r: Request, path: string) {
+request :: proc(c: ^Conn, r: Request, path: string) -> (seq: int) {
 	s := &c.session
 	r := r
 	sync.mutex_lock(&c.mutex)
+	s.seq += 1
+	r.seq = s.seq
 	if s.failed != "" || c.cancelled {
 		res := result_of(r)
 		res.err = .Read
 		res.detail = strings.clone(s.failed, context.temp_allocator)
 		sync.mutex_unlock(&c.mutex)
 		s.done(s.data, &res)
-		return
+		return r.seq
 	}
 	if !s.started {
 		s.started = true
 		s.receiver = thread.create_and_start_with_poly_data(c, receive)
 	}
-	s.seq += 1
-	r.seq = s.seq
 	r.path = strings.clone(path[len(c.host) + 1:])
 	append(&s.thumbs if r.kind == .Thumb else &s.previews, r)
 	sync.cond_signal(&s.cond)
 	sync.mutex_unlock(&c.mutex)
+	return r.seq
 }
 
 // The view positions still wanted in the grid; thumbnails outside them aren't

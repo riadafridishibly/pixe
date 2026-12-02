@@ -40,6 +40,7 @@ Gif_Player :: struct {
 	device:    ^SDL.GPUDevice,
 	wake_type: u32,
 	fetching:  bool, // waiting for the file from another machine
+	seq:       int, // its request's, to tell its answer from an earlier player's
 
 	// Shared: the task sets these and clears `busy`; the main thread reads
 	// them only once `busy` is false.
@@ -83,7 +84,7 @@ gif_player_sync :: proc(v: ^Viewer) {
 	p := new(Gif_Player)
 	p^ = {id = id, device = v.r.device, wake_type = v.loader.wake_type, path = path, fetching = on_host}
 	v.player = p
-	if on_host do remote.request_original((^remote.Conn)(library.remote_of(v.list, id)), id, v.cur, path)
+	if on_host do p.seq = remote.request_original((^remote.Conn)(library.remote_of(v.list, id)), id, v.cur, path)
 }
 
 // Files of GIFs on other machines, from the session threads (remote_done).
@@ -94,15 +95,15 @@ Gif_Inbox :: struct {
 }
 
 Gif_Original :: struct {
-	id:   int,
-	data: []u8,
+	id, seq: int,
+	data:    []u8,
 }
 
 // Any thread; takes over data.
-gif_inbox_post :: proc(v: ^Viewer, id: int, data: []u8) {
+gif_inbox_post :: proc(v: ^Viewer, id, seq: int, data: []u8) {
 	{
 		sync.guard(&v.gif_inbox.mutex)
-		append(&v.gif_inbox.items, Gif_Original{id, data})
+		append(&v.gif_inbox.items, Gif_Original{id, seq, data})
 	}
 	ev: SDL.Event
 	ev.type = SDL.EventType(v.loader.wake_type)
@@ -121,7 +122,7 @@ take_originals :: proc(v: ^Viewer) {
 	sync.guard(&v.gif_inbox.mutex)
 	for o in v.gif_inbox.items {
 		p := v.player
-		if p != nil && p.fetching && p.id == o.id {
+		if p != nil && p.fetching && p.id == o.id && p.seq == o.seq {
 			p.fetching = false
 			p.data = o.data
 			p.done = o.data == nil
