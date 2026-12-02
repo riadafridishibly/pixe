@@ -57,7 +57,7 @@ error_message :: proc(e: Error) -> string {
 	case .Empty:
 		return "The file is empty"
 	case .Header:
-		return "Not a JPEG, PNG, GIF, HEIC, JPEG 2000 or RAW file, or its header is damaged"
+		return "Not a JPEG, PNG, GIF, WebP, HEIC, JPEG 2000 or RAW file, or its header is damaged"
 	case .Decode:
 		return "The image data is damaged"
 	case .Too_Large:

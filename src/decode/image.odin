@@ -4,8 +4,8 @@ import "core:os"
 import "core:strings"
 
 // Picks the decoder from a file's first bytes rather than its name: JPEG,
-// PNG (Apple's CgBI variant on macOS), GIF, HEIC, JPEG 2000, or a TIFF-based
-// RAW file, shown through its embedded JPEG preview.
+// PNG (Apple's CgBI variant on macOS), GIF, WebP, HEIC, JPEG 2000, or a
+// TIFF-based RAW file, shown through its embedded JPEG preview.
 
 Format :: enum u8 {
 	Unknown,
@@ -16,6 +16,7 @@ Format :: enum u8 {
 	Jp2, // ImageIO on macOS
 	Cgbi, // Apple's iOS PNG variant, which libpng rejects; ImageIO on macOS
 	Gif,
+	Webp,
 }
 
 // How many of a file's first bytes sniff looks at.
@@ -38,6 +39,7 @@ sniff :: proc(head: []u8) -> Format {
 		return .Png
 	}
 	if len(head) >= 6 && (string(head[:6]) == "GIF87a" || string(head[:6]) == "GIF89a") do return .Gif
+	if len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP" do return .Webp
 	if is_tiff(head) do return .Raw
 	if len(head) >= 12 && string(head[:12]) == JP2_SIGNATURE do return .Jp2
 	if len(head) >= 12 && string(head[4:8]) == "ftyp" {
@@ -68,7 +70,7 @@ fit_size :: proc(src_w, src_h, max_px, limit_px: int, by_short: bool) -> (w, h: 
 // An image with its header read and the output size chosen, ready to decode
 // into a caller-provided buffer (e.g. a mapped GPU transfer buffer).
 Image :: struct {
-	format:       Format, // .Jpeg, .Png, .Gif, .Heif, .Jp2 or .Cgbi: how it decodes (a RAW file's preview is a JPEG)
+	format:       Format, // .Jpeg, .Png, .Gif, .Webp, .Heif, .Jp2 or .Cgbi: how it decodes (a RAW file's preview is a JPEG)
 	handle:       rawptr, // turbojpeg
 	png:          ^Png_Image,
 	cg:           rawptr, // CGImage, for ImageIO
@@ -96,6 +98,8 @@ image_decode :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string) {
 		return png_decode(img, dst)
 	case .Gif:
 		return gif_decode(img, dst)
+	case .Webp:
+		return webp_decode(img, dst)
 	case .Heif, .Jp2, .Cgbi:
 		return imageio_decode(img, dst)
 	}
@@ -117,7 +121,7 @@ image_close :: proc(img: ^Image) {
 }
 
 // Size and orientation as jpeg_header gives them, for a JPEG, a PNG, a
-// CgBI PNG, a GIF, a HEIC, a JPEG 2000 or a RAW file's preview.
+// CgBI PNG, a GIF, a WebP, a HEIC, a JPEG 2000 or a RAW file's preview.
 image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -136,6 +140,10 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 		// The logical screen size follows the signature.
 		hdr = {int(head[6]) | int(head[7]) << 8, int(head[8]) | int(head[9]) << 8, 1}
 		ok = hdr.w > 0 && hdr.h > 0
+	case .Webp:
+		m, werr := os.read_at(f, buf, 0)
+		if m <= 0 && werr != nil && werr != .EOF do return {}, false, true
+		hdr, ok = webp_header(buf[:max(m, 0)])
 	case .Raw:
 		p: Raw_Preview
 		p, ok, io_error = raw_preview(f, buf)
@@ -147,8 +155,8 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	return
 }
 
-// Opens a JPEG, a PNG, a CgBI PNG, a GIF (its first frame), a HEIC, a JPEG
-// 2000, or a RAW file's embedded preview, sized as jpeg_open or png_open_data
+// Opens a JPEG, a PNG, a CgBI PNG, a GIF or WebP (its first frame), a HEIC,
+// a JPEG 2000, or a RAW file's embedded preview, sized as jpeg_open or png_open_data
 // does. For a RAW
 // file only the preview is read, with the RAW's orientation. With `exif`,
 // also reads the file's camera details into img.exif: from the file already
@@ -162,7 +170,7 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 	if n < len(head) && rerr != nil && rerr != .EOF do return {}, .Read, strings.clone(os.error_string(rerr))
 	if n <= 0 do return {}, .Empty, ""
 	switch format := sniff(head[:n]); format {
-	case .Jpeg, .Png, .Gif, .Heif, .Jp2, .Cgbi:
+	case .Jpeg, .Png, .Gif, .Webp, .Heif, .Jp2, .Cgbi:
 		data, derr := os.read_entire_file(f, context.allocator)
 		if derr != nil do return {}, .Read, strings.clone(os.error_string(derr))
 		#partial switch format {
@@ -173,6 +181,8 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 			img, err, detail = png_open_data(data, max_px, limit_px, by_short, exif)
 		case .Gif:
 			img, err, detail = gif_open_data(data, max_px, limit_px, by_short)
+		case .Webp:
+			img, err, detail = webp_open_data(data, max_px, limit_px, by_short)
 		case:
 			img, err, detail = imageio_open_data(data, format, max_px, limit_px, by_short)
 		}
