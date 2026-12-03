@@ -198,8 +198,8 @@ setup :: proc(db: Db, dir: string) -> bool {
 }
 
 // Matches the rows for every folder in `list` against its entries and starts
-// the writer. Call once, after the scan. The writer reads `list` until
-// close(), so it must outlive the cache.
+// the writer. Call after the scan, and again after unload(). The writer
+// reads `list` until close() or unload(), so it must outlive them.
 load :: proc(c: ^Cache, list: ^library.List) {
 	t0 := time.tick_now()
 	c.list = list
@@ -272,6 +272,30 @@ load :: proc(c: ^Cache, list: ^library.List) {
 	c.writer = thread.create_and_start_with_poly_data(c, write_loop)
 }
 
+// Finishes the queued writes and lets go of the list, so load() can take
+// another one: the same inputs scanned again, whose ids mean other images.
+// Nothing may use the cache by id until then.
+unload :: proc(c: ^Cache) {
+	if c == nil do return
+	if c.writer != nil {
+		sync.mutex_lock(&c.mutex)
+		c.quitting = true
+		sync.cond_broadcast(&c.cond)
+		sync.mutex_unlock(&c.mutex)
+		thread.join(c.writer)
+		thread.destroy(c.writer)
+		c.writer = nil
+		c.quitting = false
+	}
+	delete(c.known)
+	delete(c.meta)
+	delete(c.thumb)
+	delete(c.dir_ids)
+	delete(c.dir_made)
+	c.known, c.meta, c.thumb, c.dir_ids, c.dir_made = nil, nil, nil, nil, nil
+	c.list = nil
+}
+
 // Whether `path` is `dir` or under it; both absolute.
 @(private = "file")
 is_inside :: proc(path, dir: string) -> bool {
@@ -282,20 +306,8 @@ is_inside :: proc(path, dir: string) -> bool {
 // Finishes the queued writes and closes the database.
 close :: proc(c: ^Cache) {
 	if c == nil do return
-	if c.writer != nil {
-		sync.mutex_lock(&c.mutex)
-		c.quitting = true
-		sync.cond_broadcast(&c.cond)
-		sync.mutex_unlock(&c.mutex)
-		thread.join(c.writer)
-		thread.destroy(c.writer)
-	}
+	unload(c)
 	sqlite3_close_v2(c.db)
-	delete(c.known)
-	delete(c.meta)
-	delete(c.thumb)
-	delete(c.dir_ids)
-	delete(c.dir_made)
 	delete(c.queue)
 	delete(c.opts.dir)
 	free(c)

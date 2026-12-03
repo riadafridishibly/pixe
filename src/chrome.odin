@@ -232,23 +232,13 @@ chrome_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 	case .Close:
 		chrome_toggle_info(v)
 	case .Maps, .Copy_Link:
-		s, ok := &v.slots[id_at(v, v.cur)]
-		if !ok || !s.exif.has_gps do break
-		url := maps_url(s.exif.lat, s.exif.lon)
-		if hit == .Maps {
-			if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
-		} else {
-			ok = SDL.SetClipboardText(url)
-			if !ok do log.warnf("can't copy to the clipboard: %s", SDL.GetError())
-			chrome_copy_done(v, .Copy_Link, ok)
-		}
+		open_maps(v, copy = hit == .Copy_Link)
 	case .Copy_Image:
 		copy_image(v)
 	case .Copy_Path:
 		copy_path(v)
 	case .Adjust:
-		c.adjust_open = !c.adjust_open
-		c.info_open = false
+		chrome_toggle_adjust(v)
 	case .Exposure:
 		c.sliding = true
 		exposure_at(v, x)
@@ -273,6 +263,27 @@ chrome_toggle_info :: proc(v: ^Viewer) {
 	v.chrome.adjust_open = false
 	v.chrome.moved_at = time.tick_now()
 	v.dirty = true
+}
+
+chrome_toggle_adjust :: proc(v: ^Viewer) {
+	v.chrome.adjust_open = !v.chrome.adjust_open
+	v.chrome.info_open = false
+	v.chrome.moved_at = time.tick_now()
+	v.dirty = true
+}
+
+// Opens the current image's location in Google Maps, or copies the link.
+open_maps :: proc(v: ^Viewer, copy: bool) {
+	s, ok := &v.slots[id_at(v, v.cur)]
+	if !ok || !s.exif.has_gps do return
+	url := maps_url(s.exif.lat, s.exif.lon)
+	if !copy {
+		if !SDL.OpenURL(url) do log.warnf("can't open %s: %s", url, SDL.GetError())
+		return
+	}
+	ok = SDL.SetClipboardText(url)
+	if !ok do log.warnf("can't copy to the clipboard: %s", SDL.GetError())
+	chrome_copy_done(v, .Copy_Link, ok)
 }
 
 // Closes the adjust panel if it is shown. Returns whether it was.
@@ -509,7 +520,6 @@ panel_shown :: proc(v: ^Viewer) -> bool {
 }
 
 // Develops the current RAW (and any RAW after it) with `a`.
-@(private = "file")
 set_adjust :: proc(v: ^Viewer, a: decode.Adjustments) {
 	if a == v.adjust do return
 	v.adjust = a

@@ -157,6 +157,18 @@ Image sizes and thumbnails are cached on disk between launches:
 
 The buttons show when the mouse moves and fade after it rests for two seconds.
 
+### Command palette
+
+| Input | Action |
+|---|---|
+| `Cmd` + `P` | Search photos and folders by name. `Enter` opens a photo, or shows a folder in the folder view |
+| `Cmd` + `Shift` + `P`, or `>` in an empty search | Commands that apply right now, with their shortcuts. `Backspace` in an empty field goes back to search |
+| `↑` `↓`, `Ctrl` + `P` / `Ctrl` + `N` | Choose |
+| `Enter`, click | Open or run |
+| `Esc`, click outside | Close |
+
+`Ctrl` + `P` and `Ctrl` + `Shift` + `P` also open it; once it's open, `Ctrl` + `P` moves up. Matching is fuzzy and scored like fzf: the typed letters in order, ranked higher when they run together or start a word. Photos match by name, folders by path.
+
 ## Development
 
 ```bash

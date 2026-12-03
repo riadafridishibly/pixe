@@ -130,6 +130,16 @@ loader_destroy :: proc(l: ^Loader) {
 	delete(l.done)
 }
 
+// Drops every queued job and finished result, and waits for the ones
+// running, for a new list whose ids mean other images.
+loader_restart :: proc(l: ^Loader) {
+	threads, wake_type, device, c := len(l.pool.threads), l.wake_type, l.device, l.cache
+	loader_destroy(l)
+	l^ = {}
+	loader_init(l, threads, wake_type, device)
+	l.cache = c
+}
+
 // Queues a decode of entry `id`, which sits at `pos` in the view order; a
 // negative pos is never skipped as out of range. max_px 0 decodes at full
 // size (within the GPU's texture limit). The loader takes ownership of

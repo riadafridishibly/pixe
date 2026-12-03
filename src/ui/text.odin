@@ -32,16 +32,17 @@ Font :: enum u8 {
 
 // Codepoints in the icon font.
 Icon :: enum rune {
-	Home         = 0xe0f5,
-	Chevron_Left = 0xe06e,
-	Info         = 0xe0f9,
-	Close        = 0xe1b2,
-	Map_Pin      = 0xe111,
-	Copy         = 0xe09e,
-	Check        = 0xe06c,
-	Folder       = 0xe0d7,
-	Sliders      = 0xe29a,
-	Reset        = 0xe148,
+	Home          = 0xe0f5,
+	Chevron_Left  = 0xe06e,
+	Chevron_Right = 0xe06f,
+	Info          = 0xe0f9,
+	Close         = 0xe1b2,
+	Map_Pin       = 0xe111,
+	Copy          = 0xe09e,
+	Check         = 0xe06c,
+	Folder        = 0xe0d7,
+	Sliders       = 0xe29a,
+	Reset         = 0xe148,
 }
 
 @(private = "file")
