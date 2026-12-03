@@ -82,6 +82,11 @@ Palette :: struct {
 grid_ready :: proc(v: ^Viewer) -> bool {return v.mode == .Grid && !v.scanning && v.n > 0}
 @(private = "file")
 image_ready :: proc(v: ^Viewer) -> bool {return v.mode == .Image && v.n > 0}
+// A photo is open, or selected in the grid (not a folder tile).
+@(private = "file")
+photo_selected :: proc(v: ^Viewer) -> bool {
+	return image_ready(v) || grid_ready(v) && cell_pos(v, cur_cell(v)) >= 0
+}
 @(private = "file")
 pair_shown :: proc(v: ^Viewer) -> bool {return image_ready(v) && is_pair(v, id_at(v, v.cur))}
 @(private = "file")
@@ -122,8 +127,8 @@ COMMANDS := [?]Command {
 	{"Show RAW", "Tab", proc(v: ^Viewer) -> bool {return pair_shown(v) && !v.raw_mode}, proc(v: ^Viewer) {set_raw_mode(v, true)}},
 	{"Show JPEG", "Tab", proc(v: ^Viewer) -> bool {return pair_shown(v) && v.raw_mode}, proc(v: ^Viewer) {set_raw_mode(v, false)}},
 	{"Toggle info", "I", image_ready, chrome_toggle_info},
-	{"Copy image", "⌘C", image_ready, copy_image},
-	{"Copy path", "⌥⌘C", image_ready, copy_path},
+	{"Copy image", "⌘C", photo_selected, copy_image},
+	{"Copy path", "⌥⌘C", photo_selected, copy_path},
 	{"Open location in Google Maps", "", gps_shown, proc(v: ^Viewer) {open_maps(v, copy = false)}},
 	{"Copy map link", "", gps_shown, proc(v: ^Viewer) {open_maps(v, copy = true)}},
 	// RAW develop settings

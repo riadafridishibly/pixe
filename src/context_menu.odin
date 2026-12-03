@@ -11,14 +11,16 @@ import "platform"
 import "ui"
 import SDL "vendor:sdl3"
 
-// The grid's context menu: a right click (or Control-click) on a photo or a
-// folder tile selects it and opens a menu of what can be done with it, at
-// the pointer. Up/Down and Enter pick an item, a click runs one, Esc or a
+// The context menu: a right click (or Control-click) opens a menu of what
+// can be done with a photo, at the pointer. In the grid it is for the photo
+// or folder tile under the pointer, which it selects; in image mode for the
+// image shown. Up/Down and Enter pick an item, a click runs one, Esc or a
 // click outside closes it. While open it takes all keyboard, pointer and
 // scroll input, like the palette.
 //
 // Move to Trash asks first, then takes the photo out of the list in place:
-// the grid keeps its scroll position and selects the photo after it.
+// the grid keeps its scroll position and selects the photo after it, and
+// image mode shows the next one.
 //
 // Sizes are points.
 
@@ -41,7 +43,7 @@ Menu_Item :: enum u8 {
 Menu :: struct {
 	layer:   ui.Layer,
 	open:    bool,
-	cell:    int, // the cell it is for
+	cell:    int, // the cell it is for; -1 for the image shown in image mode
 	items:   [len(Menu_Item)]Menu_Item,
 	count:   int, // of items
 	at:      [2]f32, // top left
@@ -57,24 +59,30 @@ menu_destroy :: proc(v: ^Viewer) {
 	ui.layer_destroy(&v.menu.layer)
 }
 
-// A right click at x, y in points: opens the menu for the tile under it.
+// A right click at x, y in points: opens the menu for the tile under it, or
+// for the image shown.
 menu_open :: proc(v: ^Viewer, x, y: f32) {
 	m := &v.menu
 	g := &v.grid
-	if v.mode != .Grid || v.scanning || v.n == 0 do return
-	if g.paths.hover != 0 || (browsing(v) && y < BAR_HEIGHT) || on_pinned(v, y) do return
-	if g.dirty do grid_relayout(v)
-	c := feed.hit(&g.feed, x, y + g.scroll)
-	if c < 0 do return
-	select(v, c, scroll = false)
+	if v.scanning || v.n == 0 do return
+	c, pos := -1, v.cur
+	if v.mode == .Grid {
+		if g.paths.hover != 0 || (browsing(v) && y < BAR_HEIGHT) || on_pinned(v, y) do return
+		if g.dirty do grid_relayout(v)
+		c = feed.hit(&g.feed, x, y + g.scroll)
+		if c < 0 do return
+		select(v, c, scroll = false)
+		pos = cell_pos(v, c)
+	} else if v.chrome.hover != .None {
+		return // on the image's buttons
+	}
 
 	m.count = 0
 	add :: proc(m: ^Menu, item: Menu_Item) {
 		m.items[m.count] = item
 		m.count += 1
 	}
-	add(m, .Open)
-	pos := cell_pos(v, c)
+	if v.mode == .Grid do add(m, .Open)
 	local := pos < 0 || !library.is_remote(v.list, id_at(v, pos))
 	if local do add(m, .Reveal)
 	if pos >= 0 do add(m, .Copy_Image)
@@ -89,6 +97,7 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 	m.open, m.cell, m.sel, m.pointer = true, c, -1, {x, y}
 	g.coasting = false // it would carry the tile away from the menu
 	cancel_gestures(v)
+	chrome_leave(v)
 	grid_leave(v)
 	v.dirty = true
 }
@@ -146,8 +155,7 @@ menu_click :: proc(v: ^Viewer, x, y: f32, button: u8) -> bool {
 menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 	c := v.menu.cell
 	menu_close(v)
-	if c >= cell_count(v) do return
-	pos := cell_pos(v, c)
+	if v.n == 0 || c >= cell_count(v) do return
 	switch item {
 	case .Open:
 		grid_open(v, c)
@@ -156,19 +164,26 @@ menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 	case .Copy_Image:
 		copy_image(v)
 	case .Copy_Path:
+		// Image mode's copy_path also says "Copied" on the info drawer.
+		if c < 0 {
+			copy_path(v)
+			break
+		}
 		path := cell_path(v, c)
 		if !SDL.SetClipboardText(strings.clone_to_cstring(path, context.temp_allocator)) {
 			log.warnf("can't copy to the clipboard: %s", SDL.GetError())
 		}
 	case .Trash:
-		trash_photo(v, pos)
+		trash_photo(v, v.cur if c < 0 else cell_pos(v, c))
 	}
 }
 
-// The file a cell shows (as image mode would open it), or a folder tile's folder.
+// The file a cell shows (as image mode would open it), a folder tile's
+// folder, or for cell -1 the file image mode shows.
 @(private = "file")
 cell_path :: proc(v: ^Viewer, c: int) -> string {
-	if p := cell_pos(v, c); p >= 0 {
+	p := v.cur if c < 0 else cell_pos(v, c)
+	if p >= 0 {
 		path, _ := source_of(v, id_at(v, p), context.temp_allocator)
 		return path
 	}
@@ -201,9 +216,9 @@ item_label :: proc(item: Menu_Item, folder: bool) -> (name, keys: string) {
 	case .Reveal:
 		return platform.REVEAL_LABEL, ""
 	case .Copy_Image:
-		return "Copy Image", ""
+		return "Copy Image", "⌘C"
 	case .Copy_Path:
-		return "Copy Folder Path" if folder else "Copy Path", ""
+		return "Copy Folder Path" if folder else "Copy Path", "" if folder else "⌥⌘C"
 	case .Trash:
 		return "Move to Trash…", "⌘⌫"
 	}
@@ -216,7 +231,7 @@ layout_menu :: proc(v: ^Viewer) {
 	m := &v.menu
 	if !m.open do return
 	scale := v.pix_w / v.pts_w
-	folder := cell_pos(v, m.cell) < 0
+	folder := m.cell >= 0 && cell_pos(v, m.cell) < 0
 	ui.layer_begin(&m.layer, v.pts_w, v.pts_h, scale, m.pointer, false)
 	if clay.UI()({
 		layout = {
@@ -271,26 +286,26 @@ can_reveal :: proc(v: ^Viewer) -> bool {
 }
 
 reveal_selected :: proc(v: ^Viewer) {
-	if !can_reveal(v) do return
-	if v.mode == .Grid {
-		platform.reveal(cell_path(v, cur_cell(v)))
-	} else {
-		path, _ := source_of(v, id_at(v, v.cur), context.temp_allocator)
-		platform.reveal(path)
-	}
+	if can_reveal(v) do platform.reveal(cell_path(v, cur_cell(v) if v.mode == .Grid else -1))
 }
 
 // ---- trash ----
 
-// Whether the selected photo can go to the trash from the grid.
+// The photo selected in the grid (-1 for a folder tile), or shown in image mode.
+@(private = "file")
+selected_pos :: proc(v: ^Viewer) -> int {
+	return cell_pos(v, cur_cell(v)) if v.mode == .Grid else v.cur
+}
+
+// Whether the selected photo can go to the trash.
 can_trash :: proc(v: ^Viewer) -> bool {
-	if !platform.CAN_TRASH || v.mode != .Grid || v.scanning || v.n == 0 do return false
-	p := cell_pos(v, cur_cell(v))
+	if !platform.CAN_TRASH || v.scanning || v.n == 0 do return false
+	p := selected_pos(v)
 	return p >= 0 && !library.is_remote(v.list, id_at(v, p))
 }
 
 trash_selected :: proc(v: ^Viewer) {
-	if can_trash(v) do trash_photo(v, cell_pos(v, cur_cell(v)))
+	if can_trash(v) do trash_photo(v, selected_pos(v))
 }
 
 // Asks, then moves the photo at position p to the trash, with the other
@@ -348,7 +363,7 @@ trash_photo :: proc(v: ^Viewer, p: int) {
 
 // Takes the photo at position p out of the list and the grid, keeping what
 // was loaded for the others. The selection moves to the cell that takes its
-// place.
+// place; image mode shows the photo after it.
 @(private = "file")
 remove_photo :: proc(v: ^Viewer, p: int) {
 	g := &v.grid
@@ -374,6 +389,17 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 
 	// Cells after it show other photos now.
 	reset_thumb_range(v)
+	if v.mode == .Image {
+		// The folder view's counts change: it is built again for the photo
+		// shown, which is where going back to the grid takes it anyway.
+		if browsing(v) && v.n > 0 do browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
+		g.dirty = true
+		stop_strip(v)
+		view_reset(v)
+		refresh_neighbors(v)
+		set_title(v)
+		return
+	}
 	if browsing(v) {
 		browse_build(v, b.level)
 		b.fresh = false // keeps the scroll position

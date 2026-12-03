@@ -309,7 +309,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !v.menu.open && !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
-			if !v.palette.open do smart_zoom(&v)
+			if !v.palette.open && !v.menu.open do smart_zoom(&v)
 		}
 		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
@@ -555,6 +555,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if !ev.key.repeat do toggle_fullscreen(v)
 			return true
 		}
+		// Cmd+C copies the image; Cmd+Option+C the path, as in Finder.
+		if ev.key.scancode == .C && ev.key.mod & {.LGUI, .RGUI} != {} {
+			if v.n == 0 || v.scanning && v.mode == .Grid || ev.key.repeat do return true
+			if v.mode == .Grid && cell_pos(v, cur_cell(v)) < 0 do return true // a folder tile
+			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
+			else do copy_image(v)
+			return true
+		}
 		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
@@ -570,7 +578,9 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		case .SPACE:
 			navigate(v, 1)
 		case .BACKSPACE:
-			navigate(v, -1)
+			// Cmd+Backspace moves the photo to the trash, as in Finder.
+			if ev.key.mod & {.LGUI, .RGUI} != {} do trash_selected(v)
+			else do navigate(v, -1)
 		case .RIGHT, .L:
 			if pan.x do pan_step(v, {-1, 0})
 			else do navigate(v, 1)
@@ -595,11 +605,6 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, !v.raw_mode)
 		case .I:
 			chrome_toggle_info(v)
-		case .C:
-			// Cmd+C copies the image; Cmd+Option+C the path, as in Finder.
-			if ev.key.mod & {.LGUI, .RGUI} == {} do break
-			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
-			else do copy_image(v)
 		}
 	case .TEXT_INPUT:
 		if v.palette.open do palette_text(v, ev.text.text)
@@ -619,6 +624,8 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
 			else if ev.button.button == SDL.BUTTON_RIGHT do menu_open(v, ev.button.x, ev.button.y)
+		} else if ev.button.button == SDL.BUTTON_RIGHT {
+			menu_open(v, ev.button.x, ev.button.y)
 		} else if ev.button.button == SDL.BUTTON_LEFT {
 			if chrome_click(v, ev.button.x, ev.button.y) {
 				// taken by the controls
@@ -1202,6 +1209,7 @@ render :: proc(v: ^Viewer) {
 	// Card text goes into the atlas before the pass starts.
 	for d in draws[:nd] do layout_failure(v, d)
 	layout_chrome(v)
+	layout_menu(v)
 	layout_palette(v)
 	ui.flush(&v.text, &v.r)
 
