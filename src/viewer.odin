@@ -148,6 +148,8 @@ Viewer :: struct {
 	chrome:        Chrome,
 	palette:       Palette,
 	quit:          bool, // set by the palette's Quit
+	reselect:      string, // owned; the image to select again once a rescan is done, "" for none
+	reopen:        bool, // and open it: the rescan started in image mode
 	player:        ^Gif_Player, // the GIF playing: the current image, or the grid tile under the pointer
 	gif_inbox:     Gif_Inbox, // remote GIF files for the player
 
@@ -175,6 +177,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	v.scan.min_size = opts.min_size
 	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads, opts.remotes[:])
 	defer library.scan_destroy(&v.scan)
+	defer delete(v.reselect)
 	v.scanning = true
 	// A single image opens in image mode; folders and lists in the grid.
 	v.mode = .Grid
@@ -384,6 +387,21 @@ poll_scan :: proc(v: ^Viewer) {
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
 	v.cur = pos_of(v, v.scan.start_id) if v.scan.start_id >= 0 else 0
+	reopen := false
+	if v.reselect != "" {
+		name := filepath.base(v.reselect)
+		for e, id in v.list.entries {
+			if e.name == name && library.path(v.list, id, context.temp_allocator) == v.reselect {
+				v.cur = pos_of(v, id)
+				reopen = v.reopen
+				// The folder view opens at its folder, not at the top.
+				if browsing(v) do browse_build(v, v.list.dirs[e.dir])
+				break
+			}
+		}
+		delete(v.reselect)
+		v.reselect = ""
+	}
 	v.grid.dirty = true
 	v.dirty = true
 	if v.opts.stats {
@@ -406,6 +424,51 @@ poll_scan :: proc(v: ^Viewer) {
 		}
 	}
 	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
+	if reopen do enter_image(v, v.cur)
+}
+
+// Not with folders on other machines: their listings come from helpers
+// that were started with the flag.
+can_rescan :: proc(v: ^Viewer) -> bool {
+	return !v.scanning && len(v.opts.remotes) == 0
+}
+
+// Includes or leaves out files and folders whose names start with ".".
+toggle_hidden :: proc(v: ^Viewer) {
+	v.opts.hidden = !v.opts.hidden
+	rescan(v)
+}
+
+// Scans the inputs again. Ids mean other images in the new list, so
+// whatever uses them on other threads stops first, then everything kept by
+// id goes. The image selected now is selected again if the new list has it.
+rescan :: proc(v: ^Viewer) {
+	delete(v.reselect)
+	v.reselect = path_of(v, id_at(v, v.cur)) if v.n > 0 else ""
+	v.reopen = v.mode == .Image
+	if v.mode == .Image do enter_grid(v)
+
+	gif_player_stop(v)
+	headers_stop(&v.headers)
+	v.headers = {}
+	for &r in v.results do result_destroy(&v.loader, &r)
+	clear(&v.results)
+	loader_restart(&v.loader)
+	cache.unload(v.cache)
+	for _, &s in v.slots do slot_destroy(v, &s)
+	clear(&v.slots)
+	clear(&v.requested)
+	clear(&v.warned)
+	grid_forget(v)
+
+	library.scan_destroy(&v.scan)
+	v.scan = {hidden = v.opts.hidden, no_skip = v.opts.no_skip, min_size = v.opts.min_size}
+	library.scan_start(&v.scan, v.opts.inputs[:], !v.opts.no_recursive, v.opts.scan_threads)
+	v.scanning = true
+	v.list = nil
+	v.n, v.cur = 0, 0
+	v.title_at = {}
+	v.dirty = true
 }
 
 toggle_fullscreen :: proc(v: ^Viewer) {

@@ -132,6 +132,8 @@ COMMANDS := [?]Command {
 	{"Highlights: Rebuild", "", raw_shown, proc(v: ^Viewer) {a := v.adjust; a.highlights = .Reconstruct; set_adjust(v, a)}},
 	{"Reset develop settings", "", proc(v: ^Viewer) -> bool {return raw_shown(v) && v.adjust != {}}, proc(v: ^Viewer) {set_adjust(v, {})}},
 	{"Toggle fullscreen", "F", nil, toggle_fullscreen},
+	{"Toggle hidden files", "", can_rescan, toggle_hidden},
+	{"Rescan", "", can_rescan, rescan},
 	{"Quit", "⌘Q", nil, proc(v: ^Viewer) {v.quit = true}},
 }
 

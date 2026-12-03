@@ -129,6 +129,30 @@ grid_destroy :: proc(v: ^Viewer) {
 	browse_destroy(v)
 }
 
+// Forgets everything kept for the old list, for a rescan.
+grid_forget :: proc(v: ^Viewer) {
+	g := &v.grid
+	for _, &t in g.thumbs do gfx.texture_destroy(&v.r, &t.tex)
+	clear(&g.thumbs)
+	g.thumb_bytes = 0
+	clear(&g.requested)
+	clear(&g.logged)
+	clear(&g.aspects)
+	clear(&g.headers)
+	clear(&g.paths.hits)
+	feed.destroy(&g.feed)
+	g.feed = {}
+	g.scroll, g.target, g.vel = 0, 0, 0
+	g.animating, g.coasting, g.tracking = false, false, false
+	g.has_desired = false
+	g.lo, g.hi = 0, -1
+	g.hover = -1
+	b := &g.browse
+	b.built, b.level, b.first, b.count, b.sel = false, "", 0, 0, -1
+	clear(&b.folders)
+	g.dirty = true
+}
+
 // Records an image's upright aspect ratio, from any decode.
 set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 	g := &v.grid
