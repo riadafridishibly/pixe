@@ -126,6 +126,8 @@ layer_end :: proc(l: ^Layer, alpha: f32 = 1) {
 			cap := cap_height(t, size, font)
 			top := math.round((y0 + y1) / 2 + cap / 2 - ascender(t, size, font))
 			text(t, x0, top, str, size, color, font = font)
+		case .Image:
+			image(t, x0, y0, x1, y1, (^Image)(c.renderData.image.imageData))
 		case .ScissorStart:
 			clip_begin(t, x0, y0, x1, y1)
 		case .ScissorEnd:

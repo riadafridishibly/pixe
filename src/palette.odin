@@ -7,6 +7,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import "clay"
 import "fuzzy"
+import "library"
 import "platform"
 import "ui"
 import SDL "vendor:sdl3"
@@ -81,6 +82,11 @@ Palette :: struct {
 grid_ready :: proc(v: ^Viewer) -> bool {return v.mode == .Grid && !v.scanning && v.n > 0}
 @(private = "file")
 image_ready :: proc(v: ^Viewer) -> bool {return v.mode == .Image && v.n > 0}
+// A photo is open, or selected in the grid (not a folder tile).
+@(private = "file")
+photo_selected :: proc(v: ^Viewer) -> bool {
+	return image_ready(v) || grid_ready(v) && cell_pos(v, cur_cell(v)) >= 0
+}
 @(private = "file")
 pair_shown :: proc(v: ^Viewer) -> bool {return image_ready(v) && is_pair(v, id_at(v, v.cur))}
 @(private = "file")
@@ -100,6 +106,8 @@ COMMANDS := [?]Command {
 	{"Open", "↩", grid_ready, proc(v: ^Viewer) {grid_open(v, cur_cell(v))}},
 	{"Toggle folder view", "B", grid_ready, toggle_browse},
 	{"Up a folder", "Esc", proc(v: ^Viewer) -> bool {_, up := browse_parent(v); return grid_ready(v) && browsing(v) && up}, proc(v: ^Viewer) {browse_up(v)}},
+	{"Move to Trash…", "⌘⌫", can_trash, trash_selected},
+	{platform.REVEAL_LABEL, "", proc(v: ^Viewer) -> bool {return can_reveal(v)}, proc(v: ^Viewer) {reveal_selected(v)}},
 	{"Toggle folder headers", "⇧F", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v)}, toggle_folders},
 	{"Larger thumbnails", "+", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)}},
 	{"Smaller thumbnails", "−", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height / ROW_ZOOM_STEP)}},
@@ -119,8 +127,8 @@ COMMANDS := [?]Command {
 	{"Show RAW", "Tab", proc(v: ^Viewer) -> bool {return pair_shown(v) && !v.raw_mode}, proc(v: ^Viewer) {set_raw_mode(v, true)}},
 	{"Show JPEG", "Tab", proc(v: ^Viewer) -> bool {return pair_shown(v) && v.raw_mode}, proc(v: ^Viewer) {set_raw_mode(v, false)}},
 	{"Toggle info", "I", image_ready, chrome_toggle_info},
-	{"Copy image", "⌘C", image_ready, copy_image},
-	{"Copy path", "⌥⌘C", image_ready, copy_path},
+	{"Copy image", "⌘C", photo_selected, copy_image},
+	{"Copy path", "⌥⌘C", photo_selected, copy_path},
 	{"Open location in Google Maps", "", gps_shown, proc(v: ^Viewer) {open_maps(v, copy = false)}},
 	{"Copy map link", "", gps_shown, proc(v: ^Viewer) {open_maps(v, copy = true)}},
 	// RAW develop settings
@@ -353,6 +361,7 @@ rematch :: proc(v: ^Viewer) {
 	case .Files:
 		if v.list == nil do break
 		for d, i in v.list.dirs {
+			if v.list.emptied[u32(i)] do continue // its photos went to the trash
 			if score, ok := fuzzy.score(fm, d); ok do append(&found, Scored{{.Folder, i}, score, len(d)})
 		}
 		// Before anything is typed, only folders: listing every photo says nothing.
@@ -375,6 +384,7 @@ rematch :: proc(v: ^Viewer) {
 		} else {
 			clear(&p.hits)
 			for e, i in v.list.entries {
+				if v.list.pos[i] == library.REMOVED do continue // moved to the trash
 				if score, ok := fuzzy.score(fm, e.name); ok {
 					append(&found, Scored{{.Photo, i}, score, len(e.name)})
 					append(&p.hits, u32(i))

@@ -222,9 +222,9 @@ browse_build :: proc(v: ^Viewer, level: string, from := "") {
 				break
 			}
 		}
-		if len(b.folders) == 0 && b.count > 0 {
+		if len(b.folders) == 0 {
 			b.sel = -1
-			v.cur = b.first
+			if b.count > 0 do v.cur = b.first
 		}
 	}
 	g.dirty = true

@@ -82,6 +82,20 @@ slot_destroy :: proc(v: ^Viewer, s: ^Slot) {
 	s.detail = ""
 }
 
+// The context menu or the trash dialog is open: it takes all input.
+overlay_open :: proc(v: ^Viewer) -> bool {
+	return v.menu.open || v.trash.open
+}
+
+// Drops what image mode loaded for an entry.
+forget_slot :: proc(v: ^Viewer, id: int) {
+	if s, ok := v.slots[id]; ok {
+		delete_key(&v.slots, id)
+		slot_destroy(v, &s)
+	}
+	delete_key(&v.requested, id)
+}
+
 // One image to draw this frame: its position in the list, center x in NDC.
 @(private = "file")
 Draw :: struct {
@@ -147,6 +161,8 @@ Viewer :: struct {
 	watchdog:      Watchdog,
 	chrome:        Chrome,
 	palette:       Palette,
+	menu:          Menu, // the context menu
+	trash:         Trash_Dialog, // asks before Move to Trash
 	quit:          bool, // set by the palette's Quit
 	reselect:      string, // owned; the image to select again once a rescan is done, "" for none
 	reopen:        bool, // and open it: the rescan started in image mode
@@ -189,6 +205,8 @@ run_viewer :: proc(opts: Options) -> bool {
 		v.raw_mode = library.is_raw(v.start_path)
 	}
 
+	// Control-click is a right click on macOS, which opens the grid's menu.
+	_ = SDL.SetHint(SDL.HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1")
 	if !SDL.Init({.VIDEO}) {
 		log.errorf("SDL_Init: %s", SDL.GetError())
 		return false
@@ -219,6 +237,10 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer chrome_destroy(&v)
 	if !palette_init(&v) do return false
 	defer palette_destroy(&v)
+	if !menu_init(&v) do return false
+	defer menu_destroy(&v)
+	if !trash_dialog_init(&v) do return false
+	defer trash_dialog_destroy(&v)
 	if !browse_init(&v) {
 		grid_destroy(&v) // registered further down, after the GPU is up
 		return false
@@ -292,10 +314,10 @@ run_viewer :: proc(opts: Options) -> bool {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		watchdog_mark(wd, .Scroll)
-		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !chrome_scroll(&v, se) do on_scroll(&v, se)
+		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !overlay_open(&v) && !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
-			if !v.palette.open do smart_zoom(&v)
+			if !v.palette.open && !overlay_open(&v) do smart_zoom(&v)
 		}
 		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
@@ -508,10 +530,12 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		view_resized(v, old)
 		v.grid.dirty = true
 		v.dirty = true
+		menu_close(v)
 	case .WINDOW_EXPOSED:
 		v.dirty = true
 	case .WINDOW_FOCUS_LOST:
 		cancel_gestures(v)
+		menu_close(v)
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
 		grid_leave(v)
@@ -524,6 +548,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			palette_key(v, ev.key)
 			return !v.quit
 		}
+		if v.trash.open {
+			trash_dialog_key(v, ev.key)
+			return true
+		}
+		if v.menu.open {
+			menu_key(v, ev.key)
+			return true
+		}
 		if ev.key.scancode == .P && ev.key.mod & {.LGUI, .RGUI, .LCTRL, .RCTRL} != {} {
 			if ev.key.repeat do return true
 			palette_open(v, .Commands if ev.key.mod & {.LSHIFT, .RSHIFT} != {} else .Files)
@@ -533,6 +565,14 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		// Fullscreen in both modes, and while the scan runs. Shift+F belongs to the grid.
 		if ev.key.scancode == .F && !shift {
 			if !ev.key.repeat do toggle_fullscreen(v)
+			return true
+		}
+		// Cmd+C copies the image; Cmd+Option+C the path, as in Finder.
+		if ev.key.scancode == .C && ev.key.mod & {.LGUI, .RGUI} != {} {
+			if v.n == 0 || v.scanning && v.mode == .Grid || ev.key.repeat do return true
+			if v.mode == .Grid && cell_pos(v, cur_cell(v)) < 0 do return true // a folder tile
+			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
+			else do copy_image(v)
 			return true
 		}
 		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
@@ -550,7 +590,9 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		case .SPACE:
 			navigate(v, 1)
 		case .BACKSPACE:
-			navigate(v, -1)
+			// Cmd+Backspace moves the photo to the trash, as in Finder.
+			if ev.key.mod & {.LGUI, .RGUI} != {} do trash_selected(v)
+			else do navigate(v, -1)
 		case .RIGHT, .L:
 			if pan.x do pan_step(v, {-1, 0})
 			else do navigate(v, 1)
@@ -575,11 +617,6 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if is_pair(v, id_at(v, v.cur)) do set_raw_mode(v, !v.raw_mode)
 		case .I:
 			chrome_toggle_info(v)
-		case .C:
-			// Cmd+C copies the image; Cmd+Option+C the path, as in Finder.
-			if ev.key.mod & {.LGUI, .RGUI} == {} do break
-			if ev.key.mod & {.LALT, .RALT} != {} do copy_path(v)
-			else do copy_image(v)
 		}
 	case .TEXT_INPUT:
 		if v.palette.open do palette_text(v, ev.text.text)
@@ -593,10 +630,18 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			}
 			return !v.quit
 		}
+		if v.trash.open {
+			trash_dialog_click(v, ev.button.x, ev.button.y, ev.button.button)
+			return true
+		}
+		if v.menu.open && menu_click(v, ev.button.x, ev.button.y, ev.button.button) do return true
 		// The mode each pair of fast left clicks began in.
 		if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do v.click_mode = v.mode
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
+			else if ev.button.button == SDL.BUTTON_RIGHT do menu_open(v, ev.button.x, ev.button.y)
+		} else if ev.button.button == SDL.BUTTON_RIGHT {
+			menu_open(v, ev.button.x, ev.button.y)
 		} else if ev.button.button == SDL.BUTTON_LEFT {
 			if chrome_click(v, ev.button.x, ev.button.y) {
 				// taken by the controls
@@ -620,21 +665,29 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			palette_motion(v, ev.motion.x, ev.motion.y)
 			break
 		}
+		if v.trash.open {
+			trash_dialog_motion(v, ev.motion.x, ev.motion.y)
+			break
+		}
+		if v.menu.open {
+			menu_motion(v, ev.motion.x, ev.motion.y)
+			break
+		}
 		chrome_motion(v, ev.motion.x, ev.motion.y)
 		grid_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
-		if v.palette.open do break
+		if v.palette.open || overlay_open(v) do break
 		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		if v.palette.open || v.mode != v.pinch_mode do break
+		if v.palette.open || overlay_open(v) || v.mode != v.pinch_mode do break
 		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
 		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
-		if v.palette.open do break
+		if v.palette.open || overlay_open(v) do break
 		if v.mode == .Image && v.pinch_mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {
@@ -645,7 +698,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
 			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
-			if !palette_scroll(v, se) && !chrome_scroll(v, se) do on_scroll(v, se)
+			if !palette_scroll(v, se) && !overlay_open(v) && !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true
@@ -683,8 +736,11 @@ id_at :: proc(v: ^Viewer, pos: int) -> int {
 	return v.scan.start_id if v.scanning else int(v.list.order[pos])
 }
 
+// -1 for a photo moved to the trash.
 pos_of :: proc(v: ^Viewer, id: int) -> int {
-	return 0 if v.scanning else int(v.list.pos[id])
+	if v.scanning do return 0
+	p := v.list.pos[id]
+	return -1 if p == library.REMOVED else int(p)
 }
 
 path_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> string {
@@ -805,6 +861,8 @@ process_results :: proc(v: ^Viewer) {
 	for budget > 0 && len(v.results) > 0 {
 		r := pop_front(&v.results)
 		defer result_destroy(&v.loader, &r)
+		// Asked for before its photo went to the trash.
+		if pos_of(v, r.id) < 0 do continue
 		if r.thumb {
 			if add_thumb(v, &r) do budget -= 1
 			continue
@@ -1176,6 +1234,8 @@ render :: proc(v: ^Viewer) {
 	// Card text goes into the atlas before the pass starts.
 	for d in draws[:nd] do layout_failure(v, d)
 	layout_chrome(v)
+	layout_menu(v)
+	layout_trash_dialog(v)
 	layout_palette(v)
 	ui.flush(&v.text, &v.r)
 
