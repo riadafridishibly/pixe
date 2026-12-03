@@ -82,6 +82,15 @@ slot_destroy :: proc(v: ^Viewer, s: ^Slot) {
 	s.detail = ""
 }
 
+// Drops what image mode loaded for an entry.
+forget_slot :: proc(v: ^Viewer, id: int) {
+	if s, ok := v.slots[id]; ok {
+		delete_key(&v.slots, id)
+		slot_destroy(v, &s)
+	}
+	delete_key(&v.requested, id)
+}
+
 // One image to draw this frame: its position in the list, center x in NDC.
 @(private = "file")
 Draw :: struct {
@@ -147,6 +156,7 @@ Viewer :: struct {
 	watchdog:      Watchdog,
 	chrome:        Chrome,
 	palette:       Palette,
+	menu:          Menu, // the grid's context menu
 	quit:          bool, // set by the palette's Quit
 	reselect:      string, // owned; the image to select again once a rescan is done, "" for none
 	reopen:        bool, // and open it: the rescan started in image mode
@@ -189,7 +199,9 @@ run_viewer :: proc(opts: Options) -> bool {
 		v.raw_mode = library.is_raw(v.start_path)
 	}
 
-	if !SDL.Init({.VIDEO}) {
+	// Control-click is a right click on macOS, which opens the grid's menu.
+	_ = SDL.SetHint(SDL.HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1")
+		if !SDL.Init({.VIDEO}) {
 		log.errorf("SDL_Init: %s", SDL.GetError())
 		return false
 	}
@@ -219,6 +231,8 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer chrome_destroy(&v)
 	if !palette_init(&v) do return false
 	defer palette_destroy(&v)
+	if !menu_init(&v) do return false
+	defer menu_destroy(&v)
 	if !browse_init(&v) {
 		grid_destroy(&v) // registered further down, after the GPU is up
 		return false
@@ -292,7 +306,7 @@ run_viewer :: proc(opts: Options) -> bool {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		watchdog_mark(wd, .Scroll)
-		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !chrome_scroll(&v, se) do on_scroll(&v, se)
+		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !v.menu.open && !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
 			if !v.palette.open do smart_zoom(&v)
@@ -508,10 +522,12 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		view_resized(v, old)
 		v.grid.dirty = true
 		v.dirty = true
+		menu_close(v)
 	case .WINDOW_EXPOSED:
 		v.dirty = true
 	case .WINDOW_FOCUS_LOST:
 		cancel_gestures(v)
+		menu_close(v)
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
 		grid_leave(v)
@@ -523,6 +539,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.palette.open {
 			palette_key(v, ev.key)
 			return !v.quit
+		}
+		if v.menu.open {
+			menu_key(v, ev.key)
+			return true
 		}
 		if ev.key.scancode == .P && ev.key.mod & {.LGUI, .RGUI, .LCTRL, .RCTRL} != {} {
 			if ev.key.repeat do return true
@@ -593,10 +613,12 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			}
 			return !v.quit
 		}
+		if v.menu.open && menu_click(v, ev.button.x, ev.button.y, ev.button.button) do return true
 		// The mode each pair of fast left clicks began in.
 		if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do v.click_mode = v.mode
 		if v.mode == .Grid {
 			if ev.button.button == SDL.BUTTON_LEFT do grid_click(v, ev.button.x, ev.button.y, int(ev.button.clicks))
+			else if ev.button.button == SDL.BUTTON_RIGHT do menu_open(v, ev.button.x, ev.button.y)
 		} else if ev.button.button == SDL.BUTTON_LEFT {
 			if chrome_click(v, ev.button.x, ev.button.y) {
 				// taken by the controls
@@ -620,21 +642,25 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			palette_motion(v, ev.motion.x, ev.motion.y)
 			break
 		}
+		if v.menu.open {
+			menu_motion(v, ev.motion.x, ev.motion.y)
+			break
+		}
 		chrome_motion(v, ev.motion.x, ev.motion.y)
 		grid_motion(v, ev.motion.x, ev.motion.y)
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
-		if v.palette.open do break
+		if v.palette.open || v.menu.open do break
 		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		if v.palette.open || v.mode != v.pinch_mode do break
+		if v.palette.open || v.menu.open || v.mode != v.pinch_mode do break
 		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
 		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
-		if v.palette.open do break
+		if v.palette.open || v.menu.open do break
 		if v.mode == .Image && v.pinch_mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {
@@ -645,7 +671,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
 			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
-			if !palette_scroll(v, se) && !chrome_scroll(v, se) do on_scroll(v, se)
+			if !palette_scroll(v, se) && !v.menu.open && !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true

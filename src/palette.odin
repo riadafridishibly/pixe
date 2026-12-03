@@ -7,6 +7,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import "clay"
 import "fuzzy"
+import "library"
 import "platform"
 import "ui"
 import SDL "vendor:sdl3"
@@ -100,6 +101,8 @@ COMMANDS := [?]Command {
 	{"Open", "↩", grid_ready, proc(v: ^Viewer) {grid_open(v, cur_cell(v))}},
 	{"Toggle folder view", "B", grid_ready, toggle_browse},
 	{"Up a folder", "Esc", proc(v: ^Viewer) -> bool {_, up := browse_parent(v); return grid_ready(v) && browsing(v) && up}, proc(v: ^Viewer) {browse_up(v)}},
+	{"Move to Trash…", "⌘⌫", can_trash, trash_selected},
+	{platform.REVEAL_LABEL, "", proc(v: ^Viewer) -> bool {return can_reveal(v)}, proc(v: ^Viewer) {reveal_selected(v)}},
 	{"Toggle folder headers", "⇧F", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v)}, toggle_folders},
 	{"Larger thumbnails", "+", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)}},
 	{"Smaller thumbnails", "−", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height / ROW_ZOOM_STEP)}},
@@ -375,6 +378,7 @@ rematch :: proc(v: ^Viewer) {
 		} else {
 			clear(&p.hits)
 			for e, i in v.list.entries {
+				if v.list.pos[i] == library.REMOVED do continue // moved to the trash
 				if score, ok := fuzzy.score(fm, e.name); ok {
 					append(&found, Scored{{.Photo, i}, score, len(e.name)})
 					append(&p.hits, u32(i))

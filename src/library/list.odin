@@ -119,6 +119,20 @@ list_len :: proc(l: ^List) -> int {
 	return len(l.order)
 }
 
+// The position of an entry taken out with list_remove.
+REMOVED :: max(u32)
+
+// Takes the entry at sorted position p out of the view, for a file moved to
+// the trash. Its id stays, so whatever is kept by id stays valid, but it has
+// no position any more. Positions after p move down by one.
+list_remove :: proc(l: ^List, p: int) {
+	id := l.order[p]
+	copy(l.order[p:], l.order[p + 1:])
+	l.order = l.order[:len(l.order) - 1]
+	for q in p ..< len(l.order) do l.pos[l.order[q]] = u32(q)
+	l.pos[id] = REMOVED
+}
+
 // Full path of an entry, allocated with `allocator`.
 path :: proc(l: ^List, id: int, allocator := context.allocator) -> string {
 	e := l.entries[id]

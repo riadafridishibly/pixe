@@ -80,6 +80,12 @@ headers_stop :: proc(h: ^Headers) {
 	delete(h.done)
 }
 
+// Whether the pass has started and not read every chunk yet.
+headers_running :: proc(h: ^Headers) -> bool {
+	sync.guard(&h.mutex)
+	return h.list != nil && h.chunks < len(h.taken)
+}
+
 headers_set_center :: proc(h: ^Headers, pos: int) {
 	sync.atomic_store(&h.center, pos)
 }

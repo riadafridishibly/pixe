@@ -444,8 +444,9 @@ toggle_folders :: proc(v: ^Viewer) {
 
 // ---- selection ----
 
-// Selects cell `want`, clamped to the cells there are.
-select :: proc(v: ^Viewer, want: int, keep_column := false) {
+// Selects cell `want`, clamped to the cells there are, and scrolls it into
+// view unless told not to.
+select :: proc(v: ^Viewer, want: int, keep_column := false, scroll := true) {
 	if !keep_column do v.grid.has_desired = false
 	c := clamp(want, 0, cell_count(v) - 1)
 	if c == cur_cell(v) do return
@@ -456,7 +457,7 @@ select :: proc(v: ^Viewer, want: int, keep_column := false) {
 		v.grid.browse.sel = c
 	}
 	watchdog_input(&v.watchdog, {kind = .Go, pos = v.cur})
-	scroll_to_selection(v)
+	if scroll do scroll_to_selection(v)
 	set_title(v)
 	v.dirty = true
 }
@@ -493,7 +494,9 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
 	case .RETURN, .KP_ENTER:
 		grid_open(v, cur)
 	case .BACKSPACE:
-		if browsing(v) do browse_up(v)
+		// Cmd+Backspace moves the photo to the trash, as in Finder.
+		if cmd do trash_selected(v)
+		else if browsing(v) do browse_up(v)
 	case .B:
 		toggle_browse(v)
 	case .LEFT, .H:
@@ -714,6 +717,16 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	return true
 }
 
+// Drops an entry's thumbnail and forgets asking for it.
+forget_thumb :: proc(v: ^Viewer, id: int) {
+	g := &v.grid
+	if t, ok := g.thumbs[id]; ok {
+		delete_key(&g.thumbs, id)
+		drop_texture(v, &t.tex)
+	}
+	delete_key(&g.requested, id)
+}
+
 // RGBA8 with the full mip chain gfx.texture_from_staging builds, which adds
 // about a third.
 @(private = "file")
@@ -823,6 +836,7 @@ render_grid :: proc(v: ^Viewer) {
 		}
 	}
 	layout_paths(v)
+	layout_menu(v)
 	layout_palette(v)
 
 	ui.flush(&v.text, &v.r)
