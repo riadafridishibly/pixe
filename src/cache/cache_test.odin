@@ -272,3 +272,66 @@ schema_1_gets_dates :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	close(c)
 }
+
+// A header that can't be read doesn't overwrite what a decode stored for
+// the same file; only the date is filled in.
+@(test)
+unreadable_header_keeps_decode_meta :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("keep-meta")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect(t, thumb_store(c, 1, {640, 480, 6}, {1, 2, 3}))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.taken[1], NOT_READ)
+	put_meta(c, 1, {}, 0)
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.meta[1], Meta{640, 480, 6})
+	testing.expect_value(t, c.taken[1], 0)
+	_, _, ok := thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	close(c)
+}
+
+// A schema 1 cache that can't be upgraded starts over instead of staying off.
+@(test)
+failed_upgrade_starts_over :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("bad-upgrade")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	put_meta(c, 0, {4000, 3000, 6}, 0)
+	close(c)
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	// `taken` is already there, so adding it fails.
+	testing.expect(t, exec(c.db, "PRAGMA user_version = 1;"))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.known[0], false)
+	close(c)
+	c = open(test_options(dir))
+	testing.expect(t, c != nil)
+	close(c)
+}

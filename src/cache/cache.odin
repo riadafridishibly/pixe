@@ -168,13 +168,12 @@ setup :: proc(db: Db, dir: string) -> bool {
 		sqlite3_finalize(s)
 	}
 	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
-	// Keeps the thumbnails; the header pass reads the dates of these rows again.
+	// Keeps the thumbnails; the header pass reads the dates of these rows
+	// again. If that fails, the cache starts over like any other version.
 	if version == 1 {
 		if exec(db, fmt.ctprintf("ALTER TABLE images ADD COLUMN taken INTEGER; PRAGMA user_version = %d;", SCHEMA_VERSION)) {
 			return exec(db, "COMMIT")
 		}
-		exec(db, "ROLLBACK")
-		return false
 	}
 	// New, or made by another version: start over.
 	if version != 0 {
@@ -398,21 +397,26 @@ push :: proc(c: ^Cache, op: Op) {
 
 @(private = "file")
 write_loop :: proc(c: ^Cache) {
+	// For the same file, only a date not read yet is filled in: the size and
+	// orientation may come from a decode the header couldn't match, and a
+	// thumbnail stays.
 	put_meta := prepare(c.db, `
 		INSERT INTO images (dir, name, size, mtime, width, height, orientation, taken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 		ON CONFLICT (dir, name) DO UPDATE SET
-			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
-			orientation = excluded.orientation, taken = excluded.taken,
-			thumb_px = iif(size = excluded.size AND mtime = excluded.mtime, thumb_px, 0),
-			thumb_bytes = iif(size = excluded.size AND mtime = excluded.mtime, thumb_bytes, 0)
-		WHERE size != excluded.size OR mtime != excluded.mtime OR taken IS NULL`) // a thumbnail of the same file stays
+			width = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN width ELSE excluded.width END,
+			height = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN height ELSE excluded.height END,
+			orientation = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN orientation ELSE excluded.orientation END,
+			thumb_px = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN thumb_px ELSE 0 END,
+			thumb_bytes = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN thumb_bytes ELSE 0 END,
+			size = excluded.size, mtime = excluded.mtime, taken = excluded.taken
+		WHERE size != excluded.size OR mtime != excluded.mtime OR taken IS NULL`)
 	put_thumb := prepare(c.db, `
 		INSERT INTO images (dir, name, size, mtime, width, height, orientation, thumb_px, thumb_bytes)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 		ON CONFLICT (dir, name) DO UPDATE SET
 			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
 			orientation = excluded.orientation, thumb_px = excluded.thumb_px, thumb_bytes = excluded.thumb_bytes,
-			taken = iif(size = excluded.size AND mtime = excluded.mtime, taken, NULL)`)
+			taken = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN taken ELSE NULL END`)
 	drop := prepare(c.db, "UPDATE images SET thumb_px = 0, thumb_bytes = 0 WHERE dir = ?1 AND name = ?2")
 	defer {
 		sqlite3_finalize(put_meta)

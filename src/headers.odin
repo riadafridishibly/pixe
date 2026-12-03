@@ -120,6 +120,9 @@ header_worker :: proc(h: ^Headers) {
 			hdr, ok, io_error := decode.image_header(library.path(h.list, id, context.temp_allocator), buf)
 			// A failed read may work next time, so only a file that was read
 			// and isn't a JPEG (or a RAW with a preview) is recorded as unreadable.
+			// HEIC and WebP dates aren't read yet, so they're stored as 0, no
+			// date; the changes that read them (#69, #64) must set those rows'
+			// `taken` back to NULL, or the pass never reads them again.
 			if h.cache != nil && !io_error {
 				m := cache.Meta{i32(hdr.w), i32(hdr.h), u8(hdr.orientation)} if ok else {}
 				cache.put_meta(h.cache, id, m, hdr.taken if ok else 0)
