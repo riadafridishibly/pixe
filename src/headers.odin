@@ -17,8 +17,9 @@ import SDL "vendor:sdl3"
 // looked at fills first and the rest of the library follows. These threads
 // are separate from the decode pool, so thumbnails never queue behind them.
 //
-// Images the disk cache already knows are skipped, and what the pass reads is
-// written back to it, so a library is read once until its files change.
+// Images the disk cache already knows, date taken included, are skipped, and
+// what the pass reads (size, orientation, date taken) is written back to it,
+// so a library is read once until its files change.
 //
 // The workers spend nearly all their time waiting on reads, so there are
 // several, at normal priority. On a USB disk busy with thumbnail decodes a
@@ -112,7 +113,7 @@ header_worker :: proc(h: ^Headers) {
 			if sync.atomic_load(&h.quitting) do return
 			id := int(h.list.order[p])
 			// Remote images get no header reads yet (#57).
-			if h.cache != nil && h.cache.known[id] || library.is_remote(h.list, id) {
+			if h.cache != nil && h.cache.known[id] && h.cache.taken[id] != cache.NOT_READ || library.is_remote(h.list, id) {
 				skipped += 1
 				continue
 			}
@@ -121,7 +122,7 @@ header_worker :: proc(h: ^Headers) {
 			// and isn't a JPEG (or a RAW with a preview) is recorded as unreadable.
 			if h.cache != nil && !io_error {
 				m := cache.Meta{i32(hdr.w), i32(hdr.h), u8(hdr.orientation)} if ok else {}
-				cache.put_meta(h.cache, id, m)
+				cache.put_meta(h.cache, id, m, hdr.taken if ok else 0)
 			}
 			if !ok {
 				failed += 1

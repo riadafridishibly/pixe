@@ -152,7 +152,7 @@ jp2_alpha :: proc(t: ^testing.T) {
 	defer delete(buf)
 	hdr, hok, io_error := image_header(path, buf)
 	testing.expect(t, hok && !io_error)
-	testing.expect_value(t, hdr, Header{16, 8, 1})
+	testing.expect_value(t, hdr, Header{16, 8, 1, 0})
 
 	img, err, detail := image_open(path, 0)
 	defer image_close(&img)

@@ -145,7 +145,7 @@ gif_first_frame_through_image_open :: proc(t: ^testing.T) {
 	defer delete(buf)
 	hdr, ok, io_error := image_header(path, buf)
 	testing.expect(t, ok && !io_error)
-	testing.expect_value(t, hdr, Header{2, 2, 1})
+	testing.expect_value(t, hdr, Header{2, 2, 1, 0})
 
 	img, err, detail := image_open(path, 0)
 	defer image_close(&img)

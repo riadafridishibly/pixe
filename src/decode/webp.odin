@@ -117,7 +117,7 @@ webp_features :: proc(data: []u8) -> (f: Webp_Features, status: c.int) {
 @(private)
 webp_header :: proc(data: []u8) -> (hdr: Header, ok: bool) {
 	f, s := webp_features(data)
-	hdr = {int(f.width), int(f.height), 1}
+	hdr = {int(f.width), int(f.height), 1, 0}
 	return hdr, (s == VP8_STATUS_OK || s == VP8_STATUS_NOT_ENOUGH_DATA) && hdr.w > 0 && hdr.h > 0
 }
 

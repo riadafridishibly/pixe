@@ -120,8 +120,10 @@ image_close :: proc(img: ^Image) {
 	img^ = {}
 }
 
-// Size and orientation as jpeg_header gives them, for a JPEG, a PNG, a
-// CgBI PNG, a GIF, a WebP, a HEIC, a JPEG 2000 or a RAW file's preview.
+// Size, orientation and date taken as jpeg_header gives them, for a JPEG, a
+// PNG, a CgBI PNG, a GIF, a WebP, a HEIC, a JPEG 2000 or a RAW file's
+// preview. The date comes from JPEG, PNG and RAW files only, a RAW's from
+// its own IFDs.
 image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -138,7 +140,7 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 		hdr, ok = png_header(buf[:max(m, 0)])
 	case .Gif:
 		// The logical screen size follows the signature.
-		hdr = {int(head[6]) | int(head[7]) << 8, int(head[8]) | int(head[9]) << 8, 1}
+		hdr = {int(head[6]) | int(head[7]) << 8, int(head[8]) | int(head[9]) << 8, 1, 0}
 		ok = hdr.w > 0 && hdr.h > 0
 	case .Webp:
 		m, werr := os.read_at(f, buf, 0)
@@ -147,7 +149,11 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	case .Raw:
 		p: Raw_Preview
 		p, ok, io_error = raw_preview(f, buf)
-		hdr = {p.w, p.h, p.orientation}
+		hdr = {p.w, p.h, p.orientation, 0}
+		if ok {
+			e, _ := exif_parse(&Tiff_Source{f = f})
+			hdr.taken = exif_seconds(&e)
+		}
 	case .Heif, .Jp2, .Cgbi:
 		hdr, ok = imageio_header(path)
 	case .Unknown:
