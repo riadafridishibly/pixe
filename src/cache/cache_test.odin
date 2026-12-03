@@ -44,8 +44,8 @@ rows_survive_a_relaunch :: proc(t: ^testing.T) {
 	if !testing.expect(t, c != nil) do return
 	load(c, &l)
 	for k in c.known do testing.expect(t, !k)
-	put_meta(c, 0, {4000, 3000, 6}) // z.jpg
-	put_meta(c, 3, {}) // c.jpg: header unreadable
+	put_meta(c, 0, {4000, 3000, 6}, 1736623695) // z.jpg
+	put_meta(c, 3, {}, 0) // c.jpg: header unreadable
 	testing.expect(t, thumb_store(c, 1, {640, 480, 1}, {0xFF, 0xD8, 0xFF, 0xD9})) // b.jpg
 	close(c)
 
@@ -54,6 +54,9 @@ rows_survive_a_relaunch :: proc(t: ^testing.T) {
 	load(c, &l)
 	testing.expect_value(t, c.known[0], true)
 	testing.expect_value(t, c.meta[0], Meta{4000, 3000, 6})
+	testing.expect_value(t, c.taken[0], 1736623695)
+	testing.expect_value(t, c.taken[3], 0) // read, and has no date
+	testing.expect_value(t, c.taken[1], NOT_READ) // only a thumbnail was stored
 	testing.expect_value(t, c.known[3], true)
 	testing.expect_value(t, c.meta[3], Meta{})
 	testing.expect_value(t, c.known[2], false)
@@ -94,7 +97,7 @@ changed_files_are_forgotten :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 	// The header pass finds it changed and records it again; that clears
 	// the thumbnail until a new one is made.
-	put_meta(c, 2, {10, 20, 1})
+	put_meta(c, 2, {10, 20, 1}, 0)
 	close(c)
 
 	c = open(test_options(dir))
@@ -119,7 +122,7 @@ header_after_thumbnail_keeps_it :: proc(t: ^testing.T) {
 	if !testing.expect(t, c != nil) do return
 	load(c, &l)
 	testing.expect(t, thumb_store(c, 1, {640, 480, 1}, {1, 2, 3}))
-	put_meta(c, 1, {640, 480, 1})
+	put_meta(c, 1, {640, 480, 1}, 0)
 	close(c)
 
 	c = open(test_options(dir))
@@ -228,4 +231,107 @@ prune_drops_old_folders_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, count(c, "SELECT count(*) FROM images WHERE dir = 999"), 0)
 	testing.expect_value(t, count(c, "SELECT total(thumb_bytes) FROM images"), 2000)
 	testing.expect_value(t, count(c, "SELECT count(*) FROM dirs"), 2) // b and c
+}
+
+// A schema 1 cache keeps its rows and thumbnails, and its dates are read
+// by the header pass, which leaves the thumbnails alone.
+@(test)
+schema_1_gets_dates :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("schema1")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect(t, thumb_store(c, 1, {640, 480, 1}, {1, 2, 3}))
+	put_meta(c, 1, {640, 480, 1}, 0)
+	close(c)
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	testing.expect(t, exec(c.db, "ALTER TABLE images DROP COLUMN taken; PRAGMA user_version = 1;"))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.known[1], true)
+	testing.expect_value(t, c.taken[1], NOT_READ)
+	_, _, ok := thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	put_meta(c, 1, {640, 480, 1}, 1736623695)
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.taken[1], 1736623695)
+	_, _, ok = thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	close(c)
+}
+
+// A header that can't be read doesn't overwrite what a decode stored for
+// the same file; only the date is filled in.
+@(test)
+unreadable_header_keeps_decode_meta :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("keep-meta")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect(t, thumb_store(c, 1, {640, 480, 6}, {1, 2, 3}))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.taken[1], NOT_READ)
+	put_meta(c, 1, {}, 0)
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.meta[1], Meta{640, 480, 6})
+	testing.expect_value(t, c.taken[1], 0)
+	_, _, ok := thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	close(c)
+}
+
+// A schema 1 cache that can't be upgraded starts over instead of staying off.
+@(test)
+failed_upgrade_starts_over :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("bad-upgrade")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	put_meta(c, 0, {4000, 3000, 6}, 0)
+	close(c)
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	// `taken` is already there, so adding it fails.
+	testing.expect(t, exec(c.db, "PRAGMA user_version = 1;"))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.known[0], false)
+	close(c)
+	c = open(test_options(dir))
+	testing.expect(t, c != nil)
+	close(c)
 }

@@ -1,7 +1,9 @@
 package decode
 
 import "core:os"
+import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // Camera details for the info drawer, from the EXIF of a JPEG (its APP1
 // "Exif" TIFF block) or of a TIFF-based RAW file: IFD0, the Exif IFD and the
@@ -71,23 +73,46 @@ jpeg_exif_block :: proc(data: []u8) -> []u8 {
 	return nil
 }
 
-// A TIFF stream in memory, or a file read at offsets.
+// A TIFF stream in memory, or a file read at offsets, or both: the first
+// bytes in memory and the rest read from the file, the stream starting
+// `base` bytes into it.
 Tiff_Source :: struct {
 	data: []u8,
 	f:    ^os.File,
+	base: i64,
 	le:   bool,
 }
 
 @(private = "file")
 src_read :: proc(s: ^Tiff_Source, at: int, dst: []u8) -> bool {
 	if at < 0 do return false
-	if s.f == nil {
-		if at + len(dst) > len(s.data) do return false
+	if at + len(dst) <= len(s.data) {
 		copy(dst, s.data[at:])
 		return true
 	}
-	n, _ := os.read_at(s.f, dst, i64(at))
+	if s.f == nil do return false
+	n, _ := os.read_at(s.f, dst, s.base + i64(at))
 	return n == len(dst)
+}
+
+// The date taken in seconds since 1970: in UTC when the offset was recorded,
+// else the camera's local time read as UTC. 0 when there is none.
+exif_seconds :: proc(e: ^Exif) -> i64 {
+	s := exif_text(&e.taken) // "YYYY:MM:DD HH:MM:SS"
+	if len(s) < 19 do return 0
+	num :: proc(s: string) -> int {
+		n, ok := strconv.parse_int(s, 10)
+		return n if ok else -1
+	}
+	t, ok := time.components_to_time(num(s[0:4]), num(s[5:7]), num(s[8:10]), num(s[11:13]), num(s[14:16]), num(s[17:19]))
+	if !ok do return 0
+	secs := time.to_unix_seconds(t)
+	o := exif_text(&e.offset) // "+06:00"
+	if len(o) == 6 && (o[0] == '+' || o[0] == '-') {
+		h, m := num(o[1:3]), num(o[4:6])
+		if h >= 0 && m >= 0 do secs -= (1 if o[0] == '+' else -1) * i64(h * 3600 + m * 60)
+	}
+	return secs
 }
 
 @(private = "file")

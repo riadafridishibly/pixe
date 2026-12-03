@@ -58,7 +58,7 @@ header_size_and_orientation :: proc(t: ^testing.T) {
 	defer delete(data)
 	hdr, ok := read_header(t, "plain", data[:], 16 << 10)
 	testing.expect(t, ok)
-	testing.expect_value(t, hdr, Header{4000, 3000, 6})
+	testing.expect_value(t, hdr, Header{4000, 3000, 6, 0})
 }
 
 // A segment longer than the buffer is skipped by reading again after it.
@@ -68,7 +68,7 @@ header_after_large_segment :: proc(t: ^testing.T) {
 	defer delete(data)
 	hdr, ok := read_header(t, "large", data[:], 4096)
 	testing.expect(t, ok)
-	testing.expect_value(t, hdr, Header{640, 480, 8})
+	testing.expect_value(t, hdr, Header{640, 480, 8, 0})
 }
 
 // An Exif block that doesn't fit the buffer still gives its orientation
@@ -79,7 +79,7 @@ header_exif_larger_than_buffer :: proc(t: ^testing.T) {
 	defer delete(data)
 	hdr, ok := read_header(t, "small-buf", data[:], 34)
 	testing.expect(t, ok)
-	testing.expect_value(t, hdr, Header{100, 200, 3})
+	testing.expect_value(t, hdr, Header{100, 200, 3, 0})
 }
 
 // Not where the standard puts it, but the decoder finds it there, so the
@@ -90,7 +90,7 @@ header_exif_after_frame_header :: proc(t: ^testing.T) {
 	defer delete(data)
 	hdr, ok := read_header(t, "exif-last", data[:], 16 << 10)
 	testing.expect(t, ok)
-	testing.expect_value(t, hdr, Header{4000, 3000, 6})
+	testing.expect_value(t, hdr, Header{4000, 3000, 6, 0})
 	testing.expect_value(t, jpeg_orientation(data[:]), 6)
 }
 

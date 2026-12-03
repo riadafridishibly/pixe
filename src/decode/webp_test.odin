@@ -179,10 +179,10 @@ webp_icc_and_header :: proc(t: ^testing.T) {
 	defer delete(buf)
 	hdr, hok, io_error := image_header(path, buf)
 	testing.expect(t, hok && !io_error)
-	testing.expect_value(t, hdr, Header{2, 1, 1})
+	testing.expect_value(t, hdr, Header{2, 1, 1, 0})
 	hdr, hok = webp_header(data[:32])
 	testing.expect(t, hok)
-	testing.expect_value(t, hdr, Header{2, 1, 1})
+	testing.expect_value(t, hdr, Header{2, 1, 1, 0})
 
 	o, err, detail := image_open(path, 0)
 	defer image_close(&o)

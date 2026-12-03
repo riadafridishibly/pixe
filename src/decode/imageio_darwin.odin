@@ -174,7 +174,7 @@ source_header :: proc(src: Image_Source, index: c.size_t) -> (hdr: Header, ok: b
 	props := CGImageSourceCopyPropertiesAtIndex(src, index, nil)
 	if props == nil do return
 	defer CF.Release(CF.TypeRef(props))
-	hdr = {dict_int(props, kCGImagePropertyPixelWidth), dict_int(props, kCGImagePropertyPixelHeight), dict_int(props, kCGImagePropertyOrientation)}
+	hdr = {dict_int(props, kCGImagePropertyPixelWidth), dict_int(props, kCGImagePropertyPixelHeight), dict_int(props, kCGImagePropertyOrientation), 0}
 	if hdr.orientation < 1 || hdr.orientation > 8 do hdr.orientation = 1
 	return hdr, hdr.w > 0 && hdr.h > 0
 }

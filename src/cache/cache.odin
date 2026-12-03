@@ -1,5 +1,6 @@
 // Remembers what was learned about each image between launches: its size and
-// EXIF orientation, from the header or a decode, and a small JPEG thumbnail.
+// EXIF orientation, from the header or a decode, its EXIF date taken, from
+// the header, and a small JPEG thumbnail.
 //
 // Rows live in SQLite (metadata.sqlite3 in the cache folder), keyed by folder
 // and file name, and are used only while the file's size and modification
@@ -34,7 +35,8 @@ import "core:thread"
 import "core:time"
 import "../library"
 
-SCHEMA_VERSION :: 1
+SCHEMA_VERSION :: 2
+NOT_READ :: min(i64) // in Cache.taken: the header pass hasn't read the date yet
 PRUNE_GRACE :: 24 * 60 * 60 // seconds a folder must be unused before it can be dropped
 TOUCH_INTERVAL :: 60 * 60 // seconds between marking this launch's folders as used
 
@@ -60,6 +62,7 @@ Cache :: struct {
 	// By entry id, from load().
 	known:    []bool, // a row matched the file at launch; read-only after load
 	meta:     []Meta, // valid where known, or where thumb is set
+	taken:    []i64, // EXIF date taken, see decode.exif_seconds: 0 when there is none, or NOT_READ
 	thumb:    []u8, // atomic; 1 when a current thumbnail file exists
 	// By list folder.
 	dir_ids:  []i64, // row id in dirs
@@ -85,6 +88,7 @@ Op :: struct {
 	},
 	id:    int,
 	meta:  Meta,
+	taken: i64,
 	bytes: int,
 }
 
@@ -164,6 +168,13 @@ setup :: proc(db: Db, dir: string) -> bool {
 		sqlite3_finalize(s)
 	}
 	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
+	// Keeps the thumbnails; the header pass reads the dates of these rows
+	// again. If that fails, the cache starts over like any other version.
+	if version == 1 {
+		if exec(db, fmt.ctprintf("ALTER TABLE images ADD COLUMN taken INTEGER; PRAGMA user_version = %d;", SCHEMA_VERSION)) {
+			return exec(db, "COMMIT")
+		}
+	}
 	// New, or made by another version: start over.
 	if version != 0 {
 		log.infof("cache: schema %d is not %d, clearing it", version, SCHEMA_VERSION)
@@ -188,6 +199,7 @@ setup :: proc(db: Db, dir: string) -> bool {
 			orientation INTEGER NOT NULL,
 			thumb_px INTEGER NOT NULL DEFAULT 0, -- short side of the thumbnail file; 0 when there is none
 			thumb_bytes INTEGER NOT NULL DEFAULT 0,
+			taken INTEGER, -- EXIF date taken, see decode.exif_seconds: 0 when there is none, NULL until read
 			PRIMARY KEY (dir, name)
 		) WITHOUT ROWID;
 		PRAGMA user_version = %d;`, SCHEMA_VERSION)) {
@@ -206,6 +218,8 @@ load :: proc(c: ^Cache, list: ^library.List) {
 	n := len(list.entries)
 	c.known = make([]bool, n)
 	c.meta = make([]Meta, n)
+	c.taken = make([]i64, n)
+	for &t in c.taken do t = NOT_READ
 	c.thumb = make([]u8, n)
 	c.dir_ids = make([]i64, len(list.dirs))
 	c.dir_made = make([]u8, len(list.dirs))
@@ -229,7 +243,7 @@ load :: proc(c: ^Cache, list: ^library.List) {
 	// the order SQLite's default collation returns the rows in, so each
 	// folder is one merge of two sorted lists.
 	matched, thumbs := 0, 0
-	if s := prepare(c.db, "SELECT name, size, mtime, width, height, orientation, thumb_px FROM images WHERE dir = ?1 ORDER BY name"); s != nil {
+	if s := prepare(c.db, "SELECT name, size, mtime, width, height, orientation, thumb_px, taken, taken IS NULL FROM images WHERE dir = ?1 ORDER BY name"); s != nil {
 		count := len(list.order)
 		for p := 0; p < count; {
 			d := list.entries[list.order[p]].dir
@@ -251,6 +265,7 @@ load :: proc(c: ^Cache, list: ^library.List) {
 					if column_int(s, 1) == e.size && column_int(s, 2) == e.mtime {
 						c.known[id] = true
 						c.meta[id] = {i32(column_int(s, 3)), i32(column_int(s, 4)), u8(column_int(s, 5))}
+						if column_int(s, 8) == 0 do c.taken[id] = column_int(s, 7)
 						matched += 1
 						if column_int(s, 6) == i64(c.opts.thumb_px) {
 							c.thumb[id] = 1
@@ -289,10 +304,11 @@ unload :: proc(c: ^Cache) {
 	}
 	delete(c.known)
 	delete(c.meta)
+	delete(c.taken)
 	delete(c.thumb)
 	delete(c.dir_ids)
 	delete(c.dir_made)
-	c.known, c.meta, c.thumb, c.dir_ids, c.dir_made = nil, nil, nil, nil, nil
+	c.known, c.meta, c.taken, c.thumb, c.dir_ids, c.dir_made = nil, nil, nil, nil, nil, nil
 	c.list = nil
 }
 
@@ -313,11 +329,12 @@ close :: proc(c: ^Cache) {
 	free(c)
 }
 
-// Records a header read by the header pass; w = h = 0 records that it couldn't
-// be read, so it isn't tried again until the file changes. Thread-safe.
-put_meta :: proc(c: ^Cache, id: int, m: Meta) {
+// Records a header read by the header pass, with the date taken (0 for
+// none); w = h = 0 records that it couldn't be read, so it isn't tried again
+// until the file changes. Thread-safe.
+put_meta :: proc(c: ^Cache, id: int, m: Meta, taken: i64) {
 	if c.dir_ids[c.list.entries[id].dir] == 0 do return
-	push(c, {kind = .Meta, id = id, meta = m})
+	push(c, {kind = .Meta, id = id, meta = m, taken = taken})
 }
 
 // The stored thumbnail of entry `id`, if there is a current one: its path
@@ -380,18 +397,26 @@ push :: proc(c: ^Cache, op: Op) {
 
 @(private = "file")
 write_loop :: proc(c: ^Cache) {
+	// For the same file, only a date not read yet is filled in: the size and
+	// orientation may come from a decode the header couldn't match, and a
+	// thumbnail stays.
 	put_meta := prepare(c.db, `
-		INSERT INTO images (dir, name, size, mtime, width, height, orientation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+		INSERT INTO images (dir, name, size, mtime, width, height, orientation, taken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 		ON CONFLICT (dir, name) DO UPDATE SET
-			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
-			orientation = excluded.orientation, thumb_px = 0, thumb_bytes = 0
-		WHERE size != excluded.size OR mtime != excluded.mtime`) // a thumbnail stored meanwhile stays
+			width = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN width ELSE excluded.width END,
+			height = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN height ELSE excluded.height END,
+			orientation = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN orientation ELSE excluded.orientation END,
+			thumb_px = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN thumb_px ELSE 0 END,
+			thumb_bytes = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN thumb_bytes ELSE 0 END,
+			size = excluded.size, mtime = excluded.mtime, taken = excluded.taken
+		WHERE size != excluded.size OR mtime != excluded.mtime OR taken IS NULL`)
 	put_thumb := prepare(c.db, `
 		INSERT INTO images (dir, name, size, mtime, width, height, orientation, thumb_px, thumb_bytes)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 		ON CONFLICT (dir, name) DO UPDATE SET
 			size = excluded.size, mtime = excluded.mtime, width = excluded.width, height = excluded.height,
-			orientation = excluded.orientation, thumb_px = excluded.thumb_px, thumb_bytes = excluded.thumb_bytes`)
+			orientation = excluded.orientation, thumb_px = excluded.thumb_px, thumb_bytes = excluded.thumb_bytes,
+			taken = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN taken ELSE NULL END`)
 	drop := prepare(c.db, "UPDATE images SET thumb_px = 0, thumb_bytes = 0 WHERE dir = ?1 AND name = ?2")
 	defer {
 		sqlite3_finalize(put_meta)
@@ -417,7 +442,7 @@ write_loop :: proc(c: ^Cache) {
 				m := op.meta
 				switch op.kind {
 				case .Meta:
-					run(put_meta, dir, e.name, e.size, e.mtime, int(m.w), int(m.h), int(m.orientation))
+					run(put_meta, dir, e.name, e.size, e.mtime, int(m.w), int(m.h), int(m.orientation), op.taken)
 				case .Thumb:
 					run(put_thumb, dir, e.name, e.size, e.mtime, int(m.w), int(m.h), int(m.orientation), c.opts.thumb_px, op.bytes)
 					c.bytes += i64(op.bytes)

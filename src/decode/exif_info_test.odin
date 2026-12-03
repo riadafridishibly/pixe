@@ -1,6 +1,8 @@
 package decode
 
+import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:testing"
 
 // A little-endian TIFF stream with IFD0 (Make, Model, Exif and GPS
@@ -168,4 +170,67 @@ exif_rejects_garbage :: proc(t: ^testing.T) {
 	short_ifd := sample()[:40] // IFD0 cut off mid-entry
 	_, ok = exif_parse(&Tiff_Source{data = short_ifd})
 	testing.expect(t, !ok)
+}
+
+@(test)
+exif_seconds_with_and_without_offset :: proc(t: ^testing.T) {
+	e: Exif
+	text :: proc(t: ^Exif_Text, s: string) {t.len = u8(copy(t.buf[:], s))}
+	text(&e.taken, "2025:01:11 19:28:15")
+	testing.expect_value(t, exif_seconds(&e), 1736623695) // local time read as UTC
+	text(&e.offset, "+06:00")
+	testing.expect_value(t, exif_seconds(&e), 1736623695 - 6 * 3600)
+	text(&e.offset, "-03:30")
+	testing.expect_value(t, exif_seconds(&e), 1736623695 + 3 * 3600 + 30 * 60)
+	for bad in ([]string{"", "0000:00:00 00:00:00", "    :  :     :  :  ", "2025:13:01 00:00:00"}) {
+		text(&e.taken, bad)
+		testing.expect_value(t, exif_seconds(&e), 0)
+	}
+}
+
+// The first bytes in memory, the rest from the file: the Exif IFD with the
+// date lies past the part in memory.
+@(test)
+exif_reads_past_memory_from_file :: proc(t: ^testing.T) {
+	tiff := sample()
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-exif-split-test.bin", dir)
+	file: [dynamic]u8
+	file.allocator = context.temp_allocator
+	append(&file, ..[]u8{1, 2, 3, 4, 5}) // the TIFF starts 5 bytes in
+	append(&file, ..tiff)
+	testing.expect(t, os.write_entire_file(path, file[:]) == nil)
+	defer os.remove(path)
+	f, err := os.open(path)
+	testing.expect(t, err == nil)
+	defer os.close(f)
+
+	e, ok := exif_parse(&Tiff_Source{data = tiff[:40], f = f, base = 5})
+	testing.expect(t, ok)
+	testing.expect_value(t, exif_text(&e.taken), "2025:01:11 19:28:15")
+	_, ok = exif_parse(&Tiff_Source{data = tiff[:40]})
+	testing.expect(t, !ok)
+}
+
+// The header pass reads the date with a buffer smaller than the Exif block.
+@(test)
+exif_date_in_jpeg_header :: proc(t: ^testing.T) {
+	tiff := sample()
+	jpeg: [dynamic]u8
+	jpeg.allocator = context.temp_allocator
+	append(&jpeg, 0xFF, 0xD8)
+	n := len(tiff) + 8
+	append(&jpeg, 0xFF, 0xE1, u8(n >> 8), u8(n))
+	append(&jpeg, ..transmute([]u8)string("Exif\x00\x00"))
+	append(&jpeg, ..tiff)
+	append(&jpeg, 0xFF, 0xC0, 0, 17, 8, 0, 20, 0, 10, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1)
+	append(&jpeg, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0)
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-exif-date-test.jpg", dir)
+	testing.expect(t, os.write_entire_file(path, jpeg[:]) == nil)
+	defer os.remove(path)
+	buf: [64]u8
+	hdr, ok, _ := jpeg_header(path, buf[:])
+	testing.expect(t, ok)
+	testing.expect_value(t, hdr, Header{10, 20, 1, 1736623695})
 }

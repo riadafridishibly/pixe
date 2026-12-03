@@ -129,7 +129,7 @@ png_rgba_with_profile_and_orientation :: proc(t: ^testing.T) {
 	defer delete(buf)
 	hdr, hok, io_error := image_header(path, buf)
 	testing.expect(t, hok && !io_error)
-	testing.expect_value(t, hdr, Header{2, 1, 6})
+	testing.expect_value(t, hdr, Header{2, 1, 6, 0})
 
 	// And image_open picks the PNG decoder by signature.
 	o, err, detail := image_open(path, 0)

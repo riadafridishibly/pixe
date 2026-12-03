@@ -91,13 +91,15 @@ png_decode :: proc(img: ^Image, dst: []u8) -> (err: Error, detail: string) {
 	return .None, ""
 }
 
-// Size from IHDR, which comes first, and orientation from an eXIf chunk if
-// one fits in `data`, the file's first bytes.
+// Size from IHDR, which comes first, and orientation and date taken from an
+// eXIf chunk if one fits in `data`, the file's first bytes.
 @(private)
 png_header :: proc(data: []u8) -> (hdr: Header, ok: bool) {
 	if len(data) < 24 || string(data[:8]) != PNG_SIGNATURE || string(data[12:16]) != "IHDR" do return
 	_, exif := png_chunks(data)
-	hdr = {int(be32(data[16:])), int(be32(data[20:])), tiff_orientation(exif)}
+	hdr = {int(be32(data[16:])), int(be32(data[20:])), tiff_orientation(exif), 0}
+	e, _ := exif_parse(&Tiff_Source{data = exif})
+	hdr.taken = exif_seconds(&e)
 	return hdr, hdr.w > 0 && hdr.h > 0
 }
 

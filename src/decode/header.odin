@@ -5,15 +5,17 @@ import "core:os"
 Header :: struct {
 	w, h:        int, // as stored, before orientation
 	orientation: int, // EXIF, 1-8
+	taken:       i64, // EXIF date taken, see exif_seconds; 0 when there is none
 }
 
-// Reads a JPEG's size and EXIF orientation from its markers without
-// decoding: it walks the segments from the start of the file, reading into
-// `buf` (scratch space; 16 KB keeps it to one read for most files), and stops
-// at the frame header, or at the image data if no Exif block came before the
-// frame header (jpeg_orientation looks that far too). Returns false if the
-// file can't be read or has no frame header before the image data;
-// `io_error` then tells the first apart, which may succeed on another try.
+// Reads a JPEG's size, EXIF orientation and date taken from its markers
+// without decoding: it walks the segments from the start of the file,
+// reading into `buf` (scratch space; 16 KB keeps it to one read for most
+// files), and stops at the frame header, or at the image data if no Exif
+// block came before the frame header (jpeg_orientation looks that far too).
+// Returns false if the file can't be read or has no frame header before the
+// image data; `io_error` then tells the first apart, which may succeed on
+// another try.
 jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -76,6 +78,9 @@ jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof:
 				if !ok || exif do return
 			} else if len(seg) >= 6 && string(seg[:6]) == "Exif\x00\x00" {
 				hdr.orientation = tiff_orientation(seg[6:])
+				// The part of the block that didn't fit is read from the file.
+				e, _ := exif_parse(&Tiff_Source{data = seg[6:], f = f, base = base + i64(i) + 10})
+				hdr.taken = exif_seconds(&e)
 				exif = true
 				if ok do return
 			}

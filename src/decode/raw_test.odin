@@ -270,7 +270,7 @@ raw_preview_decodes :: proc(t: ^testing.T) {
 	defer delete(buf)
 	hdr, hok, _ := image_header(path, buf)
 	testing.expect(t, hok)
-	testing.expect_value(t, hdr, Header{64, 48, 5})
+	testing.expect_value(t, hdr, Header{64, 48, 5, 0})
 
 	j, err, detail := image_open(path, 0)
 	defer delete(detail)
