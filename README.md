@@ -176,6 +176,8 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 ./build.sh debug                 # debug build with SDL_GPU validation
 ./build.sh test                  # package tests
 ./build.sh run ~/Pictures/trip   # build, then open a folder
+./build.sh --parallel run ~/Pictures/trip   # same, codegen on all cores: ~2 s instead of ~11 s, less optimised
+./build.sh -v                    # print each step's command, why it runs or is skipped, and its time
 ```
 
 | | |
