@@ -1,8 +1,12 @@
+<div align="center">
+
 <img src="assets/icon/pixe.svg" width="128" alt="Pixe icon: a pixel-art P">
 
 # Pixe
 
 A fast image viewer with a justified thumbnail grid and a momentum swipe strip, written in [Odin](https://odin-lang.org) on SDL3 and SDL_GPU.
+
+</div>
 
 > [!NOTE]
 > **Pixe is under active development.** macOS comes first; Linux and Windows will follow. There are no prebuilt releases yet, so you build it from source. Progress is tracked in [#27](https://github.com/riadafridishibly/pixe/issues/27).
