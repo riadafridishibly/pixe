@@ -95,6 +95,15 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 	if y + h > v.pts_h do m.at.y = max(0, y - h)
 	m.open, m.cell, m.sel, m.pointer = true, c, -1, {x, y}
 	g.coasting = false // it would carry the tile away from the menu
+	// macOS sends right clicks to a window in the background without
+	// bringing it forward, for example after Reveal in Finder. The menu is
+	// part of the window, so it comes forward now: in the background it gets
+	// no pointer motion, and the click that would bring it forward is
+	// dropped, or reported where the pointer last moved over it.
+	if SDL.GetKeyboardFocus() != v.window {
+		_ = SDL.RaiseWindow(v.window)
+		platform.activate_app()
+	}
 	cancel_gestures(v)
 	chrome_leave(v)
 	grid_leave(v)
