@@ -1,9 +1,12 @@
 #+build darwin
 package platform
 
+import "base:runtime"
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import NS "core:sys/darwin/Foundation"
-import AK "vendor:darwin/AppKit"
+import "core:thread"
 
 CAN_TRASH :: true
 REVEAL_LABEL :: "Reveal in Finder"
@@ -18,12 +21,23 @@ trash :: proc(path: string, allocator := context.allocator) -> string {
 	return strings.clone(err->localizedDescription()->odinString(), allocator)
 }
 
-// Opens a Finder window with the file selected.
+// Opens a Finder window with the file selected. Through `open -R` rather
+// than NSWorkspace's activateFileViewerSelectingURLs, which gives up when
+// another event arrives while it waits for Finder: the release of the click
+// or key that asked for it. On a thread of its own, so the window doesn't
+// wait either.
 reveal :: proc(path: string) {
-	NS.scoped_autoreleasepool()
-	urls := [1]NS.id{(NS.id)(file_url(path))}
-	list := (^NS.Array)(NS.Array_arrayWithObjects_count(&urls[0], 1))
-	AK.Workspace_sharedWorkspace()->activateFileViewerSelectingURLs(list)
+	heap := runtime.heap_allocator()
+	thread.create_and_start_with_poly_data(strings.clone(path, heap), proc(path: string) {
+		heap := runtime.heap_allocator()
+		defer delete(path, heap)
+		state, out, errs, err := os.process_exec({command = {"/usr/bin/open", "-R", path}}, heap)
+		defer delete(out, heap)
+		defer delete(errs, heap)
+		// No logger on this thread.
+		if err != nil do fmt.eprintfln("can't reveal %s: %v", path, err)
+		else if !state.success do fmt.eprintfln("can't reveal %s: %s", path, strings.trim_space(string(errs)))
+	}, self_cleanup = true)
 }
 
 // Autoreleased.

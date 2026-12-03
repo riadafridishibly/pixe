@@ -1,6 +1,5 @@
 package main
 
-import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:strings"
@@ -18,9 +17,9 @@ import SDL "vendor:sdl3"
 // click outside closes it. While open it takes all keyboard, pointer and
 // scroll input, like the palette.
 //
-// Move to Trash asks first, then takes the photo out of the list in place:
-// the grid keeps its scroll position and selects the photo after it, and
-// image mode shows the next one.
+// Move to Trash asks first (trash_dialog.odin), then takes the photo out of
+// the list in place: the grid keeps its scroll position and selects the
+// photo after it, and image mode shows the next one.
 //
 // Sizes are points.
 
@@ -174,7 +173,7 @@ menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 			log.warnf("can't copy to the clipboard: %s", SDL.GetError())
 		}
 	case .Trash:
-		trash_photo(v, v.cur if c < 0 else cell_pos(v, c))
+		trash_ask(v, v.cur if c < 0 else cell_pos(v, c))
 	}
 }
 
@@ -305,66 +304,12 @@ can_trash :: proc(v: ^Viewer) -> bool {
 }
 
 trash_selected :: proc(v: ^Viewer) {
-	if can_trash(v) do trash_photo(v, selected_pos(v))
-}
-
-// Asks, then moves the photo at position p to the trash, with the other
-// file of a RAW+JPEG pair, which the tile stands for too.
-@(private = "file")
-trash_photo :: proc(v: ^Viewer, p: int) {
-	id := id_at(v, p)
-	e := v.list.entries[id]
-	msg: cstring
-	if e.twin != "" {
-		kind := "RAW" if library.is_raw(e.twin) else "JPEG"
-		msg = fmt.ctprintf("“%s” and its %s file “%s” will be moved to the Trash.", e.name, kind, e.twin)
-	} else {
-		msg = fmt.ctprintf("“%s” will be moved to the Trash.", e.name)
-	}
-	buttons := [2]SDL.MessageBoxButtonData {
-		{flags = {.RETURNKEY_DEFAULT}, buttonID = 1, text = "Move to Trash"},
-		{flags = {.ESCAPEKEY_DEFAULT}, buttonID = 0, text = "Cancel"},
-	}
-	data := SDL.MessageBoxData {
-		flags      = {.WARNING},
-		window     = v.window,
-		title      = "Move to Trash?",
-		message    = msg,
-		numbuttons = len(buttons),
-		buttons    = &buttons[0],
-	}
-	answer: i32
-	if !SDL.ShowMessageBox(data, &answer) {
-		log.errorf("ShowMessageBox: %s", SDL.GetError())
-		return
-	}
-	if answer != 1 do return
-
-	// The photo leaves the grid once its own file is gone, whatever
-	// happens to the other file of a pair.
-	dir := v.list.dirs[e.dir]
-	failed: string
-	trashed := false
-	for name, i in ([2]string{e.name, e.twin}) {
-		if name == "" do continue
-		path := library.join(dir, name, context.temp_allocator)
-		if err := platform.trash(path, context.temp_allocator); err != "" {
-			log.errorf("%s: can't move to the trash: %s", path, err)
-			if failed == "" do failed = fmt.tprintf("“%s” wasn't moved to the Trash: %s", name, err)
-		} else if i == 0 {
-			trashed = true
-		}
-	}
-	if trashed do remove_photo(v, p)
-	if failed != "" {
-		_ = SDL.ShowSimpleMessageBox({.ERROR}, "Can't move to Trash", strings.clone_to_cstring(failed, context.temp_allocator), v.window)
-	}
+	if can_trash(v) do trash_ask(v, selected_pos(v))
 }
 
 // Takes the photo at position p out of the list and the grid, keeping what
 // was loaded for the others. The selection moves to the cell that takes its
 // place; image mode shows the photo after it.
-@(private = "file")
 remove_photo :: proc(v: ^Viewer, p: int) {
 	g := &v.grid
 	b := &g.browse

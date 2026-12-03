@@ -4,6 +4,7 @@ import "core:log"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import "../color"
 import "../gfx"
 import fs "vendor:fontstash"
 import stbtt "vendor:stb/truetype"
@@ -97,6 +98,7 @@ Quad_Kind :: enum u8 {
 	Round,
 	Clip,
 	Unclip,
+	Image, // a texture, from image()
 }
 
 @(private = "file")
@@ -106,6 +108,16 @@ Quad :: struct {
 	uv:             [4]f32, // in atlas pixels, which survive the atlas growing
 	color:          Color,
 	shape:          gfx.Round,
+	image:          ^Image,
+}
+
+// A texture drawn in order with the rest of the interface, so a panel's
+// background doesn't cover it. A Clay image element's imageData points to
+// one, which must last until render.
+Image :: struct {
+	tex: gfx.Texture,
+	uv:  gfx.UV_Basis,
+	xf:  ^color.Transform, // nil: sRGB
 }
 
 init :: proc(t: ^Text, r: ^gfx.Renderer) -> bool {
@@ -257,6 +269,11 @@ round_rect :: proc(t: ^Text, x0, y0, x1, y1: f32, color: Color, shape: gfx.Round
 	append(&t.quads, Quad{kind = .Round, x0 = x0, y0 = y0, x1 = x1, y1 = y1, color = color, shape = shape})
 }
 
+image :: proc(t: ^Text, x0, y0, x1, y1: f32, img: ^Image) {
+	if img == nil || img.tex.handle == nil || x1 <= x0 || y1 <= y0 do return
+	append(&t.quads, Quad{kind = .Image, x0 = x0, y0 = y0, x1 = x1, y1 = y1, image = img})
+}
+
 // Limits what is drawn after it to a rectangle, until clip_end. Doesn't nest.
 clip_begin :: proc(t: ^Text, x0, y0, x1, y1: f32) {
 	append(&t.quads, Quad{kind = .Clip, x0 = x0, y0 = y0, x1 = x1, y1 = y1})
@@ -333,6 +350,8 @@ render :: proc(t: ^Text, r: ^gfx.Renderer, view_w, view_h: f32) {
 		case .Unclip:
 			gfx.clip_reset(r)
 			clipped = false
+		case .Image:
+			gfx.draw_quad(r, q.image.tex, rc, 1, q.image.uv, q.image.xf)
 		}
 	}
 }

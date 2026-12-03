@@ -82,6 +82,11 @@ slot_destroy :: proc(v: ^Viewer, s: ^Slot) {
 	s.detail = ""
 }
 
+// The context menu or the trash dialog is open: it takes all input.
+overlay_open :: proc(v: ^Viewer) -> bool {
+	return v.menu.open || v.trash.open
+}
+
 // Drops what image mode loaded for an entry.
 forget_slot :: proc(v: ^Viewer, id: int) {
 	if s, ok := v.slots[id]; ok {
@@ -156,7 +161,8 @@ Viewer :: struct {
 	watchdog:      Watchdog,
 	chrome:        Chrome,
 	palette:       Palette,
-	menu:          Menu, // the grid's context menu
+	menu:          Menu, // the context menu
+	trash:         Trash_Dialog, // asks before Move to Trash
 	quit:          bool, // set by the palette's Quit
 	reselect:      string, // owned; the image to select again once a rescan is done, "" for none
 	reopen:        bool, // and open it: the rescan started in image mode
@@ -233,6 +239,8 @@ run_viewer :: proc(opts: Options) -> bool {
 	defer palette_destroy(&v)
 	if !menu_init(&v) do return false
 	defer menu_destroy(&v)
+	if !trash_dialog_init(&v) do return false
+	defer trash_dialog_destroy(&v)
 	if !browse_init(&v) {
 		grid_destroy(&v) // registered further down, after the GPU is up
 		return false
@@ -306,10 +314,10 @@ run_viewer :: proc(opts: Options) -> bool {
 			if !handle_event(&v, ev, shim) do running = false
 		}
 		watchdog_mark(wd, .Scroll)
-		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !v.menu.open && !chrome_scroll(&v, se) do on_scroll(&v, se)
+		for se in platform.scroll_drain() do if !palette_scroll(&v, se) && !overlay_open(&v) && !chrome_scroll(&v, se) do on_scroll(&v, se)
 		for _ in 0 ..< platform.smart_zoom_drain() {
 			watchdog_input(wd, {kind = .Smart_Zoom})
-			if !v.palette.open && !v.menu.open do smart_zoom(&v)
+			if !v.palette.open && !overlay_open(&v) do smart_zoom(&v)
 		}
 		watchdog_mark(wd, .Scan)
 		poll_scan(&v)
@@ -540,6 +548,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			palette_key(v, ev.key)
 			return !v.quit
 		}
+		if v.trash.open {
+			trash_dialog_key(v, ev.key)
+			return true
+		}
 		if v.menu.open {
 			menu_key(v, ev.key)
 			return true
@@ -618,6 +630,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			}
 			return !v.quit
 		}
+		if v.trash.open {
+			trash_dialog_click(v, ev.button.x, ev.button.y, ev.button.button)
+			return true
+		}
 		if v.menu.open && menu_click(v, ev.button.x, ev.button.y, ev.button.button) do return true
 		// The mode each pair of fast left clicks began in.
 		if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 do v.click_mode = v.mode
@@ -649,6 +665,10 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			palette_motion(v, ev.motion.x, ev.motion.y)
 			break
 		}
+		if v.trash.open {
+			trash_dialog_motion(v, ev.motion.x, ev.motion.y)
+			break
+		}
 		if v.menu.open {
 			menu_motion(v, ev.motion.x, ev.motion.y)
 			break
@@ -658,16 +678,16 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.view.dragging do pan_by(v, {ev.motion.xrel, ev.motion.yrel} * (v.pix_w / v.pts_w))
 	case .PINCH_BEGIN:
 		v.pinch_mode = v.mode
-		if v.palette.open || v.menu.open do break
+		if v.palette.open || overlay_open(v) do break
 		if v.mode == .Grid do grid_pinch(v, 1, begin = true)
 		else do pinch_begin(v)
 	case .PINCH_UPDATE:
 		watchdog_input(&v.watchdog, {kind = .Pinch, x = ev.pinch.scale})
-		if v.palette.open || v.menu.open || v.mode != v.pinch_mode do break
+		if v.palette.open || overlay_open(v) || v.mode != v.pinch_mode do break
 		if v.mode == .Grid do grid_pinch(v, ev.pinch.scale)
 		else do pinch_update(v, ev.pinch.scale)
 	case .PINCH_END:
-		if v.palette.open || v.menu.open do break
+		if v.palette.open || overlay_open(v) do break
 		if v.mode == .Image && v.pinch_mode == .Image do pinch_end(v)
 	case .MOUSE_WHEEL:
 		if !shim {
@@ -678,7 +698,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			if m & {.LGUI, .RGUI} != {} do mods += {.Cmd}
 			// SDL's x is positive for scrolling right, which moves content left.
 			se := platform.Scroll_Event{dx = -ev.wheel.x, dy = ev.wheel.y, mods = mods, inverted = ev.wheel.direction == .FLIPPED}
-			if !palette_scroll(v, se) && !v.menu.open && !chrome_scroll(v, se) do on_scroll(v, se)
+			if !palette_scroll(v, se) && !overlay_open(v) && !chrome_scroll(v, se) do on_scroll(v, se)
 		}
 	}
 	return true
@@ -1210,6 +1230,7 @@ render :: proc(v: ^Viewer) {
 	for d in draws[:nd] do layout_failure(v, d)
 	layout_chrome(v)
 	layout_menu(v)
+	layout_trash_dialog(v)
 	layout_palette(v)
 	ui.flush(&v.text, &v.r)
 

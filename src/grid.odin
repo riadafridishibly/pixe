@@ -837,6 +837,7 @@ render_grid :: proc(v: ^Viewer) {
 	}
 	layout_paths(v)
 	layout_menu(v)
+	layout_trash_dialog(v)
 	layout_palette(v)
 
 	ui.flush(&v.text, &v.r)
