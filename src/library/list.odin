@@ -51,6 +51,7 @@ List :: struct {
 	entries: [dynamic]Entry,
 	order:   []u32, // sorted position -> entry id
 	pos:     []u32, // entry id -> sorted position
+	emptied: map[u32]bool, // dirs whose every entry list_remove took out
 	arena:   virtual.Arena, // the dir and name strings
 }
 
@@ -80,6 +81,7 @@ list_destroy :: proc(l: ^List) {
 	delete(l.entries)
 	delete(l.order)
 	delete(l.pos)
+	delete(l.emptied)
 	virtual.arena_destroy(&l.arena)
 }
 
@@ -131,6 +133,10 @@ list_remove :: proc(l: ^List, p: int) {
 	l.order = l.order[:len(l.order) - 1]
 	for q in p ..< len(l.order) do l.pos[l.order[q]] = u32(q)
 	l.pos[id] = REMOVED
+	// The order is by folder, so the folder's other entries are next to it.
+	d := l.entries[id].dir
+	same :: proc(l: ^List, q: int, d: u32) -> bool {return q >= 0 && q < len(l.order) && l.entries[l.order[q]].dir == d}
+	if !same(l, p - 1, d) && !same(l, p, d) do l.emptied[d] = true
 }
 
 // Full path of an entry, allocated with `allocator`.

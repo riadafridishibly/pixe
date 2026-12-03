@@ -326,12 +326,8 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 	cell := cell_of_pos(v, p)
 	gif_player_stop(v)
 	// The header pass reads positions on its own threads: it stops, and
-	// starts again if it wasn't done.
-	// Results not taken yet are by id, so still good; a chunk that finishes
-	// after this is read again by the new pass.
-	headers_drain(&v.headers, &g.headers)
-	unfinished := headers_running(&v.headers)
-	headers_stop(&v.headers)
+	// starts again if it wasn't done. Its results are by id, so still good.
+	unfinished := headers_stop(&v.headers, &g.headers)
 	v.headers = {}
 
 	library.list_remove(v.list, p)
@@ -343,10 +339,19 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 
 	// Cells after it show other photos now.
 	reset_thumb_range(v)
+	if v.n == 0 {
+		// The last one: the grid, which shows that there are none.
+		if v.mode == .Image do enter_grid(v)
+		if browsing(v) do browse_build(v, b.level)
+		grid_relayout(v)
+		set_title(v)
+		v.dirty = true
+		return
+	}
 	if v.mode == .Image {
 		// The folder view's counts change: it is built again for the photo
 		// shown, which is where going back to the grid takes it anyway.
-		if browsing(v) && v.n > 0 do browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
+		if browsing(v) do browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 		g.dirty = true
 		stop_strip(v)
 		view_reset(v)

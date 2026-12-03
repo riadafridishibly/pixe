@@ -111,8 +111,9 @@ button_at :: proc(v: ^Viewer, down: bool) -> type_of(v.trash.hover) {
 	return .None
 }
 
-// Moves the photo, and the other file of a pair, to the trash. The photo
-// leaves the list once its own file is gone, whatever happens to the other.
+// Moves the photo, and then the other file of a pair, to the trash. The
+// photo leaves the list once its own file is gone, whatever happens to the
+// other; if its own file stays, so does the other.
 @(private = "file")
 confirm :: proc(v: ^Viewer) {
 	d := &v.trash
@@ -128,6 +129,7 @@ confirm :: proc(v: ^Viewer) {
 		if err := platform.trash(path, context.temp_allocator); err != "" {
 			log.errorf("%s: can't move to the trash: %s", path, err)
 			if failed == "" do failed = fmt.tprintf("“%s” wasn't moved to the Trash: %s", name, err)
+			if i == 0 do break
 		} else if i == 0 {
 			trashed = true
 		}

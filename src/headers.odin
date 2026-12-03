@@ -68,7 +68,9 @@ headers_start :: proc(h: ^Headers, list: ^library.List, center: int, wake_type: 
 	}
 }
 
-headers_stop :: proc(h: ^Headers) {
+// Stops the pass. With `out`, results not taken yet go there. Returns
+// whether it had chunks left to read.
+headers_stop :: proc(h: ^Headers, out: ^[dynamic]Header_Result = nil) -> (unfinished: bool) {
 	sync.atomic_store(&h.quitting, true)
 	for t in h.threads {
 		if t == nil do continue
@@ -76,14 +78,11 @@ headers_stop :: proc(h: ^Headers) {
 		thread.destroy(t)
 	}
 	h.threads = {}
+	if out != nil do append(out, ..h.done[:])
+	unfinished = h.list != nil && h.chunks < len(h.taken)
 	delete(h.taken)
 	delete(h.done)
-}
-
-// Whether the pass has started and not read every chunk yet.
-headers_running :: proc(h: ^Headers) -> bool {
-	sync.guard(&h.mutex)
-	return h.list != nil && h.chunks < len(h.taken)
+	return
 }
 
 headers_set_center :: proc(h: ^Headers, pos: int) {

@@ -361,6 +361,7 @@ rematch :: proc(v: ^Viewer) {
 	case .Files:
 		if v.list == nil do break
 		for d, i in v.list.dirs {
+			if v.list.emptied[u32(i)] do continue // its photos went to the trash
 			if score, ok := fuzzy.score(fm, d); ok do append(&found, Scored{{.Folder, i}, score, len(d)})
 		}
 		// Before anything is typed, only folders: listing every photo says nothing.

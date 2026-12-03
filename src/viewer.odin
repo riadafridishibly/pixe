@@ -207,7 +207,7 @@ run_viewer :: proc(opts: Options) -> bool {
 
 	// Control-click is a right click on macOS, which opens the grid's menu.
 	_ = SDL.SetHint(SDL.HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1")
-		if !SDL.Init({.VIDEO}) {
+	if !SDL.Init({.VIDEO}) {
 		log.errorf("SDL_Init: %s", SDL.GetError())
 		return false
 	}
@@ -736,8 +736,11 @@ id_at :: proc(v: ^Viewer, pos: int) -> int {
 	return v.scan.start_id if v.scanning else int(v.list.order[pos])
 }
 
+// -1 for a photo moved to the trash.
 pos_of :: proc(v: ^Viewer, id: int) -> int {
-	return 0 if v.scanning else int(v.list.pos[id])
+	if v.scanning do return 0
+	p := v.list.pos[id]
+	return -1 if p == library.REMOVED else int(p)
 }
 
 path_of :: proc(v: ^Viewer, id: int, allocator := context.allocator) -> string {
@@ -858,6 +861,8 @@ process_results :: proc(v: ^Viewer) {
 	for budget > 0 && len(v.results) > 0 {
 		r := pop_front(&v.results)
 		defer result_destroy(&v.loader, &r)
+		// Asked for before its photo went to the trash.
+		if pos_of(v, r.id) < 0 do continue
 		if r.thumb {
 			if add_thumb(v, &r) do budget -= 1
 			continue

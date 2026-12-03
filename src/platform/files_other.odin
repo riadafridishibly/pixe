@@ -1,6 +1,7 @@
 #+build !darwin
 package platform
 
+import "core:log"
 import "core:path/filepath"
 import "core:strings"
 import SDL "vendor:sdl3"
@@ -17,6 +18,8 @@ trash :: proc(path: string, allocator := context.allocator) -> string {
 // Opens the folder holding the file; selecting the file itself needs each
 // file manager's own way.
 reveal :: proc(path: string) {
-	url := strings.concatenate({"file://", filepath.dir(path, context.temp_allocator)}, context.temp_allocator)
-	_ = SDL.OpenURL(strings.clone_to_cstring(url, context.temp_allocator))
+	url := strings.concatenate({"file://", filepath.dir(path)}, context.temp_allocator)
+	if !SDL.OpenURL(strings.clone_to_cstring(url, context.temp_allocator)) {
+		log.errorf("can't show %s in its folder: %s", path, SDL.GetError())
+	}
 }
