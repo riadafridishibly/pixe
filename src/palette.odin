@@ -74,6 +74,7 @@ Palette :: struct {
 	shown:   int, // matches shown in the last layout, from top
 	pointer: [2]f32,
 	wheel:   f32, // scroll not yet turned into rows, points
+	closed_by: SDL.Scancode, // the key that closed it, whose repeats it still takes
 }
 
 @(private = "file")
@@ -98,7 +99,7 @@ COMMANDS := [?]Command {
 	// Grid
 	{"Open", "↩", grid_ready, proc(v: ^Viewer) {grid_open(v, cur_cell(v))}},
 	{"Toggle folder view", "B", grid_ready, toggle_browse},
-	{"Up a folder", "Esc", proc(v: ^Viewer) -> bool {return grid_ready(v) && browsing(v)}, proc(v: ^Viewer) {browse_up(v)}},
+	{"Up a folder", "Esc", proc(v: ^Viewer) -> bool {_, up := browse_parent(v); return grid_ready(v) && browsing(v) && up}, proc(v: ^Viewer) {browse_up(v)}},
 	{"Toggle folder headers", "⇧F", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v)}, toggle_folders},
 	{"Larger thumbnails", "+", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)}},
 	{"Smaller thumbnails", "−", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height / ROW_ZOOM_STEP)}},
@@ -154,6 +155,10 @@ palette_destroy :: proc(v: ^Viewer) {
 palette_open :: proc(v: ^Viewer, mode: Palette_Mode) {
 	p := &v.palette
 	p.open = true
+	// It takes the pointer and gestures until it closes.
+	cancel_gestures(v)
+	chrome_leave(v)
+	grid_leave(v)
 	set_mode(v, mode)
 	_ = SDL.StartTextInput(v.window)
 }
@@ -195,6 +200,7 @@ palette_key :: proc(v: ^Viewer, key: SDL.KeyboardEvent) {
 	case .P:
 		// Cmd+P or Cmd+Shift+P again closes; the other one switches.
 		if cmd {
+			if key.repeat do break
 			want := Palette_Mode.Commands if shift else .Files
 			if want == p.mode do palette_close(v)
 			else do set_mode(v, want)
@@ -212,7 +218,7 @@ palette_key :: proc(v: ^Viewer, key: SDL.KeyboardEvent) {
 	case .PAGEDOWN:
 		move(v, PALETTE_ROWS)
 	case .RETURN, .KP_ENTER:
-		if p.sel < len(p.matches) do run(v, p.matches[p.sel])
+		if p.sel < len(p.matches) && !key.repeat do run(v, p.matches[p.sel])
 	case .BACKSPACE:
 		s := strings.to_string(p.query)
 		if s == "" {
@@ -227,6 +233,7 @@ palette_key :: proc(v: ^Viewer, key: SDL.KeyboardEvent) {
 		}
 	}
 	v.dirty = true
+	if !p.open do p.closed_by = key.scancode
 }
 
 palette_text :: proc(v: ^Viewer, cs: cstring) {
@@ -291,6 +298,7 @@ run :: proc(v: ^Viewer, m: Match) {
 	case .Photo:
 		// From image mode, the strip may still be sliding to the last image.
 		if v.mode == .Image do stop_strip(v)
+		v.grid.browse.sel = -1 // the photo is the selection now, not a folder tile
 		enter_image(v, int(v.list.pos[m.index]))
 	case .Folder:
 		if v.mode == .Image do enter_grid(v)

@@ -241,7 +241,6 @@ browse_crumbs :: proc(v: ^Viewer) -> []Crumb {
 }
 
 // The folder above the one shown, if the view can go there.
-@(private = "file")
 browse_parent :: proc(v: ^Viewer) -> (string, bool) {
 	crumbs := browse_crumbs(v)
 	for i := len(crumbs) - 2; i >= 0; i -= 1 {

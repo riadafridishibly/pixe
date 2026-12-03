@@ -387,13 +387,13 @@ poll_scan :: proc(v: ^Viewer) {
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
 	v.cur = pos_of(v, v.scan.start_id) if v.scan.start_id >= 0 else 0
-	reopen := false
+	reopen, reselected := false, false
 	if v.reselect != "" {
 		name := filepath.base(v.reselect)
 		for e, id in v.list.entries {
 			if e.name == name && library.path(v.list, id, context.temp_allocator) == v.reselect {
 				v.cur = pos_of(v, id)
-				reopen = v.reopen
+				reopen, reselected = v.reopen, true
 				// The folder view opens at its folder, not at the top.
 				if browsing(v) do browse_build(v, v.list.dirs[e.dir])
 				break
@@ -424,7 +424,12 @@ poll_scan :: proc(v: ^Viewer) {
 		}
 	}
 	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
-	if reopen do enter_image(v, v.cur)
+	if reopen {
+		enter_image(v, v.cur)
+	} else if reselected && v.mode == .Grid {
+		grid_relayout(v)
+		scroll_to_selection(v, animate = false)
+	}
 }
 
 // Not with folders on other machines: their listings come from helpers
@@ -490,21 +495,21 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 	case .WINDOW_EXPOSED:
 		v.dirty = true
 	case .WINDOW_FOCUS_LOST:
-		// The gesture's end event may never arrive once focus moves away.
-		if v.state == .Tracking do cancel_swipe(v)
-		v.view.dragging = false
-		v.grid.tracking = false
-		chrome_release(v)
+		cancel_gestures(v)
 	case .WINDOW_MOUSE_LEAVE:
 		chrome_leave(v)
 		grid_leave(v)
 	case .KEY_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Key, x = f32(ev.key.scancode)})
+		// Repeats of the key that closed the palette stay with it.
+		if ev.key.repeat && ev.key.scancode == v.palette.closed_by do return true
+		v.palette.closed_by = .UNKNOWN
 		if v.palette.open {
 			palette_key(v, ev.key)
 			return !v.quit
 		}
 		if ev.key.scancode == .P && ev.key.mod & {.LGUI, .RGUI, .LCTRL, .RCTRL} != {} {
+			if ev.key.repeat do return true
 			palette_open(v, .Commands if ev.key.mod & {.LSHIFT, .RSHIFT} != {} else .Files)
 			return true
 		}
@@ -1068,6 +1073,17 @@ end_swipe :: proc(v: ^Viewer, velocity: f32) {
 	// Fast flicks carry through several images; slow releases snap to the nearest.
 	v.velocity = velocity
 	v.state = .Momentum
+}
+
+// Ends the gestures in progress, whose end events won't come here: focus
+// moved away, or the palette takes the input.
+cancel_gestures :: proc(v: ^Viewer) {
+	if v.state == .Tracking do cancel_swipe(v)
+	v.gesture = .None
+	if v.view.pinching do pinch_end(v)
+	v.view.dragging = false
+	v.grid.tracking = false
+	chrome_release(v)
 }
 
 @(private = "file")

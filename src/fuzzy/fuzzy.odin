@@ -83,7 +83,6 @@ destroy :: proc(m: ^Matcher) {
 score :: proc(m: ^Matcher, s: string) -> (score: int, ok: bool) #no_bounds_check {
 	q := m.query[:]
 	if len(q) == 0 do return 0, true
-	if m.ascii && !ascii_subsequence(s, q) do return 0, false
 
 	// The text as runes, lowercased, with the originals for their classes.
 	// ASCII text, most names, skips decoding.
@@ -92,6 +91,9 @@ score :: proc(m: ^Matcher, s: string) -> (score: int, ok: bool) #no_bounds_check
 		ascii = false
 		break
 	}
+	// Bytes only compare for ASCII text: other letters may lowercase to
+	// ASCII ones, as "İ" does to "i".
+	if ascii && m.ascii && !ascii_subsequence(s, q) do return 0, false
 	clear(&m.orig)
 	if ascii {
 		resize(&m.text, len(s))

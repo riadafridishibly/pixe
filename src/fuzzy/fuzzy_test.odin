@@ -78,3 +78,12 @@ test_empty_query :: proc(t: ^testing.T) {
 	v, ok := score(&m, "anything")
 	testing.expect(t, ok && v == 0)
 }
+
+// Letters that lowercase to ASCII ones match an ASCII query.
+@(test)
+test_non_ascii_lowercases_to_ascii :: proc(t: ^testing.T) {
+	m: Matcher
+	defer destroy(&m)
+	set_query(&m, "ist")
+	check(t, &m, "İstanbul.jpg")
+}
