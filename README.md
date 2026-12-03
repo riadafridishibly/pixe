@@ -1,11 +1,6 @@
-# Pixe
+<img src="assets/icon/pixe.svg" width="128" alt="Pixe icon: a pixel-art P">
 
-```
- ┌─┬─┬─┐
- │░│█│░│  P I X E
- │█│░│█│  GPU-accelerated image viewer
- └─┴─┴─┘
-```
+# Pixe
 
 A fast image viewer with a justified thumbnail grid and a momentum swipe strip, written in [Odin](https://odin-lang.org) on SDL3 and SDL_GPU.
 
@@ -195,6 +190,7 @@ The buttons show when the mouse moves and fade after it rests for two seconds.
 | Cache | SQLite (image sizes, orientation) and JPEG thumbnails on disk |
 | Text | fontstash, with the [Allo](https://github.com/joshpuckett/allo) font and [Lucide](https://lucide.dev) icons |
 | Interface | [Clay](https://github.com/nicbarker/clay) lays out the image mode buttons and info drawer; `clay.h` v0.14 is copied into `third_party/clay` and compiled by `build.sh`, not linked from the prebuilt libraries its Odin bindings ship |
+| App icon | `assets/icon/pixe.svg`, drawn by `design/icon/make_icons.py` (`sunset_p`; `design/icon/index.html` compares it with the other proposals). The binary embeds `pixe.png`, a 512 px render, and sets it as the window icon, which macOS also shows in the Dock |
 
 The plan, stack decisions and benchmarks are in [#27](https://github.com/riadafridishibly/pixe/issues/27).
 

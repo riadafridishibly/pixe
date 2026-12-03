@@ -207,6 +207,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		return false
 	}
 	defer SDL.DestroyWindow(v.window)
+	set_app_icon(v.window)
 	_ = SDL.SetWindowPosition(v.window, area.x + (area.w - w) / 2, area.y + (area.h - h) / 2)
 	_ = SDL.ShowWindow(v.window)
 	platform.activate_app()
@@ -324,6 +325,21 @@ run_viewer :: proc(opts: Options) -> bool {
 		}
 	}
 	return true
+}
+
+APP_ICON :: #load("../assets/icon/pixe.png")
+
+// The window icon; on macOS SDL also makes it the Dock icon, which a bare
+// binary otherwise shows as a generic executable.
+@(private = "file")
+set_app_icon :: proc(window: ^SDL.Window) {
+	icon := SDL.LoadPNG_IO(SDL.IOFromConstMem(raw_data(APP_ICON), len(APP_ICON)), true)
+	if icon == nil {
+		log.warnf("app icon: %s", SDL.GetError())
+		return
+	}
+	defer SDL.DestroySurface(icon)
+	_ = SDL.SetWindowIcon(window, icon)
 }
 
 // The display with keyboard focus, else the one under the mouse, else the primary.
