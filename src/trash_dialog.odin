@@ -192,7 +192,11 @@ trash_poll :: proc(v: ^Viewer) {
 	d.job, d.worker = nil, nil
 	defer job_free(job)
 	if job.errs[0] == "" {
-		if p := pos_of(v, job.id); p >= 0 do remove_photo(v, p)
+		if p := pos_of(v, job.id); p >= 0 {
+			// The menu's cell would be another photo's once this one is gone.
+			menu_close(v)
+			remove_photo(v, p)
+		}
 	}
 	for err, i in job.errs {
 		if err == "" do continue
