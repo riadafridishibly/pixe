@@ -479,7 +479,7 @@ move_page :: proc(v: ^Viewer, dir: int) {
 }
 
 // Returns false to quit.
-grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
+grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd, alt: bool) -> bool {
 	if key == .Q do return false
 	// Esc goes back, never quits: up a folder in the folder view.
 	if key == .ESCAPE {
@@ -494,8 +494,10 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd: bool) -> bool {
 	case .RETURN, .KP_ENTER:
 		grid_open(v, cur)
 	case .BACKSPACE:
-		// Cmd+Backspace moves the photo to the trash, as in Finder.
-		if cmd do trash_selected(v)
+		// Cmd+Backspace moves the photo to the trash, and with Option
+		// deletes it, as in Finder.
+		if cmd && alt do delete_selected(v)
+		else if cmd do trash_selected(v)
 		else if browsing(v) do browse_up(v)
 	case .B:
 		toggle_browse(v)

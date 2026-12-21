@@ -14,6 +14,12 @@
 // from stdin and answers each as soon as one of its workers has made it,
 // until stdin ends. Previews and originals go first: they are for the image
 // on pixe's screen.
+//
+//   pixe-remote trash|delete <file, hex-encoded>
+//
+// writes REMOTE_MAGIC, then moves the file to the freedesktop.org Trash
+// (trash.odin), or deletes it. Exits with 1, saying why on stderr, when it
+// can't.
 package helper
 
 import "core:bufio"
@@ -36,11 +42,12 @@ out: library.Record_Writer
 main :: proc() {
 	if len(os.args) >= 3 && os.args[1] == "scan" do scan(os.args[2], os.args[3:])
 	if len(os.args) == 3 && os.args[1] == "serve" do serve()
+	if len(os.args) == 3 && (os.args[1] == "trash" || os.args[1] == "delete") do remove(os.args[1], os.args[2])
 	usage()
 }
 
 usage :: proc() -> ! {
-	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive] [--min-size=N] | serve -")
+	fmt.eprintln("usage: pixe-remote scan <folder, hex-encoded> [--hidden] [--no-skip] [--no-recursive] [--min-size=N] | serve - | trash|delete <file, hex-encoded>")
 	os.exit(2)
 }
 
@@ -77,6 +84,25 @@ scan :: proc(arg: string, flags: []string) -> ! {
 	library.scan_wait(&s)
 	library.write_progress(&out, library.scan_progress(&s), true)
 	os.exit(0 if out.err == nil else 1)
+}
+
+remove :: proc(mode, arg: string) -> ! {
+	raw, herr := hex.decode(transmute([]u8)arg)
+	if herr != nil {
+		fmt.eprintln("pixe-remote: bad file argument")
+		os.exit(2)
+	}
+	path := string(raw)
+	os.write_string(os.stdout, library.REMOTE_MAGIC)
+	err: string
+	if mode == "trash" {
+		err = trash(path)
+	} else if rerr := os.remove(path); rerr != nil {
+		err = os.error_string(rerr)
+	}
+	if err == "" do os.exit(0)
+	fmt.eprintln(err)
+	os.exit(1)
 }
 
 Request :: struct {

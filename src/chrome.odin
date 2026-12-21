@@ -161,6 +161,7 @@ chrome_step :: proc(v: ^Viewer, dt: f32) {
 	else if c.drawer > open do c.drawer = max(open, c.drawer - dt / DRAWER_SLIDE)
 	if c.alpha != alpha || c.drawer != drawer do v.dirty = true
 	copy_poll(v)
+	trash_poll(v)
 	// The idle loop wakes often enough for this to go back within 250 ms.
 	if c.done_hit != .None && time.tick_since(c.done_at) >= COPIED_SHOWN {
 		c.done_hit = .None

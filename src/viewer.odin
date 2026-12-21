@@ -471,9 +471,10 @@ poll_scan :: proc(v: ^Viewer) {
 }
 
 // Not with folders on other machines: their listings come from helpers
-// that were started with the flag.
+// that were started with the flag. Nor while a photo is being trashed or
+// deleted: its id would mean another photo in the new list.
 can_rescan :: proc(v: ^Viewer) -> bool {
-	return !v.scanning && len(v.opts.remotes) == 0
+	return !v.scanning && len(v.opts.remotes) == 0 && v.trash.job == nil
 }
 
 // Includes or leaves out files and folders whose names start with ".".
@@ -575,7 +576,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 			else do copy_image(v)
 			return true
 		}
-		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {})
+		if v.mode == .Grid do return grid_key(v, ev.key.scancode, shift, ev.key.mod & {.LGUI, .RGUI} != {}, ev.key.mod & {.LALT, .RALT} != {})
 		pan := can_pan(v)
 		#partial switch ev.key.scancode {
 		case .ESCAPE:
@@ -590,9 +591,11 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		case .SPACE:
 			navigate(v, 1)
 		case .BACKSPACE:
-			// Cmd+Backspace moves the photo to the trash, as in Finder.
-			if ev.key.mod & {.LGUI, .RGUI} != {} do trash_selected(v)
-			else do navigate(v, -1)
+			// Cmd+Backspace moves the photo to the trash, and with Option
+			// deletes it, as in Finder.
+			if ev.key.mod & {.LGUI, .RGUI} == {} do navigate(v, -1)
+			else if ev.key.mod & {.LALT, .RALT} != {} do delete_selected(v)
+			else do trash_selected(v)
 		case .RIGHT, .L:
 			if pan.x do pan_step(v, {-1, 0})
 			else do navigate(v, 1)
