@@ -337,14 +337,17 @@ delete_selected :: proc(v: ^Viewer) {
 }
 
 // Takes the photo at position p out of the list and the grid, keeping what
-// was loaded for the others. The selection moves to the cell that takes its
-// place; image mode shows the photo after it.
+// was loaded for the others. When it was the one selected, the selection
+// moves to the cell that takes its place, and image mode shows the photo
+// after it; else the selection and the view stay as they are (a delete
+// finishes after the user has moved on).
 remove_photo :: proc(v: ^Viewer, p: int) {
 	g := &v.grid
 	b := &g.browse
 	id := id_at(v, p)
 	cell := cell_of_pos(v, p)
-	gif_player_stop(v)
+	selected := selected_pos(v) == p
+	if v.player != nil && v.player.id == id do gif_player_stop(v)
 	// The header pass reads positions on its own threads: it stops, and
 	// starts again if it wasn't done. Its results are by id, so still good.
 	unfinished := headers_stop(&v.headers, &g.headers)
@@ -373,8 +376,10 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 		// shown, which is where going back to the grid takes it anyway.
 		if browsing(v) do browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 		g.dirty = true
-		stop_strip(v)
-		view_reset(v)
+		if selected {
+			stop_strip(v)
+			view_reset(v)
+		}
 		refresh_neighbors(v)
 		set_title(v)
 		return
@@ -389,7 +394,7 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 		}
 	}
 	grid_relayout(v)
-	if n := cell_count(v); n > 0 {
+	if n := cell_count(v); selected && n > 0 {
 		c := min(cell, n - 1) if cell >= 0 else 0
 		if q := cell_pos(v, c); q >= 0 {
 			b.sel = -1

@@ -471,9 +471,10 @@ poll_scan :: proc(v: ^Viewer) {
 }
 
 // Not with folders on other machines: their listings come from helpers
-// that were started with the flag.
+// that were started with the flag. Nor while a photo is being trashed or
+// deleted: its id would mean another photo in the new list.
 can_rescan :: proc(v: ^Viewer) -> bool {
-	return !v.scanning && len(v.opts.remotes) == 0
+	return !v.scanning && len(v.opts.remotes) == 0 && v.trash.job == nil
 }
 
 // Includes or leaves out files and folders whose names start with ".".
