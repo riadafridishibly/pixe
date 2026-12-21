@@ -120,8 +120,10 @@ make_conn :: proc(host, path, cache_dir: string) -> ^Conn {
 	c.host = strings.clone(host)
 	c.path = strings.clone(path)
 	// %C is a 40-character hash of the host, port and user. Socket paths are
-	// limited to 104 bytes on macOS; a longer one goes without a master.
-	if cache_dir != "" && len(cache_dir) + len("/ssh-") + 40 < 104 {
+	// limited to 104 bytes on macOS, and ssh first makes the master's socket
+	// under a temporary name 17 bytes longer (".XXXXXXXXXXXXXXXX"); a longer
+	// one goes without a master.
+	if cache_dir != "" && len(cache_dir) + len("/ssh-") + 40 + 17 < 104 {
 		_ = os.make_directory_all(cache_dir)
 		c.control = fmt.aprintf("%s/ssh-%%C", cache_dir)
 	}
