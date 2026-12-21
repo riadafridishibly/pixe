@@ -107,6 +107,7 @@ COMMANDS := [?]Command {
 	{"Toggle folder view", "B", grid_ready, toggle_browse},
 	{"Up a folder", "Esc", proc(v: ^Viewer) -> bool {_, up := browse_parent(v); return grid_ready(v) && browsing(v) && up}, proc(v: ^Viewer) {browse_up(v)}},
 	{"Move to Trash…", "⌘⌫", can_trash, trash_selected},
+	{"Delete Permanently…", "⌥⌘⌫", can_delete, delete_selected},
 	{platform.REVEAL_LABEL, "", proc(v: ^Viewer) -> bool {return can_reveal(v)}, proc(v: ^Viewer) {reveal_selected(v)}},
 	{"Toggle folder headers", "⇧F", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v)}, toggle_folders},
 	{"Larger thumbnails", "+", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)}},

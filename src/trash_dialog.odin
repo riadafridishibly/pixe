@@ -3,19 +3,28 @@ package main
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:os"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import "clay"
 import "gfx"
 import "library"
 import "platform"
+import "remote"
 import "ui"
 import SDL "vendor:sdl3"
 
-// Move to Trash asks first, in a dialog laid out with Clay: the photo as it
-// is shown, its name and folder, and Cancel and Move to Trash buttons.
-// Return or Move to Trash trashes it; Esc, Cancel or a click outside keeps
-// it. While open it takes all input, like the palette. A RAW+JPEG pair goes
-// to the trash together, since one tile stands for both.
+// Move to Trash and Delete Permanently ask first, in a dialog laid out with
+// Clay: the photo as it is shown, its name and folder, and Cancel and Move
+// to Trash (or Delete) buttons. Return or the red button goes ahead; Esc,
+// Cancel or a click outside keeps it. While open it takes all input, like
+// the palette. A RAW+JPEG pair goes together, since one tile stands for both.
+//
+// The files go on a thread of their own, one photo at a time: a photo on
+// another machine goes to that host's freedesktop.org Trash, or is deleted
+// there, through pixe-remote, which can take a while over a slow link. The
+// photo leaves the list when the thread is done.
 //
 // Sizes are points.
 
@@ -30,12 +39,15 @@ TRASH_BUTTON :: clay.Color{1, 1, 1, 0.1}
 TRASH_BUTTON_HOVER :: clay.Color{1, 1, 1, 0.16}
 
 Trash_Dialog :: struct {
-	layer:   ui.Layer,
-	open:    bool,
-	pos:     int, // the photo it asks about
-	id:      int,
-	pointer: [2]f32,
-	hover:   enum u8 {
+	layer:     ui.Layer,
+	open:      bool,
+	pos:       int, // the photo it asks about
+	id:        int,
+	permanent: bool, // Delete Permanently rather than Move to Trash
+	job:       ^Trash_Job, // running
+	worker:    ^thread.Thread,
+	pointer:   [2]f32,
+	hover:     enum u8 {
 		None,
 		Cancel,
 		Trash,
@@ -46,14 +58,32 @@ trash_dialog_init :: proc(v: ^Viewer) -> bool {
 	return ui.layer_init(&v.trash.layer, &v.text)
 }
 
+// After the remote sessions stop, which ends an ssh the job waits on.
 trash_dialog_destroy :: proc(v: ^Viewer) {
-	ui.layer_destroy(&v.trash.layer)
+	d := &v.trash
+	if d.job != nil {
+		thread.join(d.worker)
+		thread.destroy(d.worker)
+		job_free(d.job)
+	}
+	ui.layer_destroy(&d.layer)
 }
 
-// Asks whether to move the photo at position p to the trash.
-trash_ask :: proc(v: ^Viewer, p: int) {
+Trash_Job :: struct {
+	id:        int,
+	permanent: bool,
+	conn:      ^remote.Conn, // the photo's host, or nil for one on this machine
+	paths:     [2]string, // the photo's file, then the other of a pair or ""; owned
+	errs:      [2]string, // why each one stays; owned
+	wake_type: u32,
+	done:      bool, // atomic; the main thread takes over once set
+}
+
+// Asks whether to move the photo at position p to the trash, or with
+// `permanent` to delete it.
+trash_ask :: proc(v: ^Viewer, p: int, permanent := false) {
 	d := &v.trash
-	d.open, d.pos, d.id, d.hover = true, p, id_at(v, p), .None
+	d.open, d.pos, d.id, d.permanent, d.hover = true, p, id_at(v, p), permanent, .None
 	cancel_gestures(v)
 	chrome_leave(v)
 	grid_leave(v)
@@ -111,33 +141,76 @@ button_at :: proc(v: ^Viewer, down: bool) -> type_of(v.trash.hover) {
 	return .None
 }
 
-// Moves the photo, and then the other file of a pair, to the trash. The
-// photo leaves the list once its own file is gone, whatever happens to the
-// other; if its own file stays, so does the other.
+// Starts moving the photo, and then the other file of a pair, to the trash.
 @(private = "file")
 confirm :: proc(v: ^Viewer) {
 	d := &v.trash
 	close(v)
-	if d.pos >= v.n || id_at(v, d.pos) != d.id do return
+	if d.job != nil || d.pos >= v.n || id_at(v, d.pos) != d.id do return
 	e := v.list.entries[d.id]
 	dir := v.list.dirs[e.dir]
-	failed: string
-	trashed := false
-	for name, i in ([2]string{e.name, e.twin}) {
-		if name == "" do continue
-		path := library.join(dir, name, context.temp_allocator)
-		if err := platform.trash(path, context.temp_allocator); err != "" {
-			log.errorf("%s: can't move to the trash: %s", path, err)
-			if failed == "" do failed = fmt.tprintf("“%s” wasn't moved to the Trash: %s", name, err)
-			if i == 0 do break
-		} else if i == 0 {
-			trashed = true
+	job := new(Trash_Job)
+	job^ = {id = d.id, permanent = d.permanent, conn = (^remote.Conn)(library.remote_of(v.list, d.id)), wake_type = v.loader.wake_type}
+	for name, i in ([2]string{e.name, e.twin}) do if name != "" do job.paths[i] = library.join(dir, name)
+	d.job = job
+	d.worker = thread.create_and_start_with_poly_data(job, trash_worker)
+}
+
+// The photo leaves the list once its own file is gone, whatever happens to
+// the other; if its own file stays, so does the other.
+@(private = "file")
+trash_worker :: proc(job: ^Trash_Job) {
+	defer {
+		sync.atomic_store(&job.done, true)
+		if job.wake_type != 0 {
+			ev: SDL.Event
+			ev.type = SDL.EventType(job.wake_type)
+			_ = SDL.PushEvent(&ev)
 		}
 	}
-	if trashed do remove_photo(v, d.pos)
-	if failed != "" {
-		_ = SDL.ShowSimpleMessageBox({.ERROR}, "Can't move to Trash", strings.clone_to_cstring(failed, context.temp_allocator), v.window)
+	for path, i in job.paths {
+		if path == "" do continue
+		switch {
+		case job.conn != nil:
+			job.errs[i] = strings.clone(remote.remove(job.conn, path, job.permanent))
+		case job.permanent:
+			if err := os.remove(path); err != nil do job.errs[i] = strings.clone(os.error_string(err))
+		case:
+			job.errs[i] = platform.trash(path)
+		}
+		if job.errs[i] != "" do break
 	}
+}
+
+// Called each loop: takes the photo out once the job is done.
+trash_poll :: proc(v: ^Viewer) {
+	d := &v.trash
+	job := d.job
+	if job == nil || !sync.atomic_load(&job.done) do return
+	thread.join(d.worker)
+	thread.destroy(d.worker)
+	d.job, d.worker = nil, nil
+	defer job_free(job)
+	if job.errs[0] == "" {
+		if p := pos_of(v, job.id); p >= 0 do remove_photo(v, p)
+	}
+	for err, i in job.errs {
+		if err == "" do continue
+		name := v.list.entries[job.id].name if i == 0 else v.list.entries[job.id].twin
+		log.errorf("%s: can't %s: %s", job.paths[i], "delete" if job.permanent else "move to the trash", err)
+		title: cstring = "Can't delete" if job.permanent else "Can't move to Trash"
+		what := "deleted" if job.permanent else "moved to the Trash"
+		msg := fmt.tprintf("“%s” wasn't %s: %s", name, what, err)
+		_ = SDL.ShowSimpleMessageBox({.ERROR}, title, strings.clone_to_cstring(msg, context.temp_allocator), v.window)
+		break
+	}
+}
+
+@(private = "file")
+job_free :: proc(job: ^Trash_Job) {
+	for p in job.paths do delete(p)
+	for e in job.errs do delete(e)
+	free(job)
 }
 
 // What the photo shows now: image mode's texture, else its thumbnail, as
@@ -197,7 +270,7 @@ layout_trash_dialog :: proc(v: ^Viewer) {
 			cornerRadius = clay.CornerRadiusAll(12),
 			border = {color = CHROME_EDGE, width = clay.BorderOutside(1)},
 		}) {
-			clay.TextDynamic("Move to Trash?", path_text(16, ui.FG, .Semibold))
+			clay.TextDynamic("Delete Permanently?" if d.permanent else "Move to Trash?", path_text(16, ui.FG, .Semibold))
 			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}, childAlignment = {x = .Center}, padding = {top = 4, bottom = 4}}}) {
 				if clay.UI()({
 					layout = {sizing = {clay.SizingFixed(img_w), clay.SizingFixed(img_h)}},
@@ -220,11 +293,12 @@ layout_trash_dialog :: proc(v: ^Viewer) {
 			}
 			folder := ui.fit_left(&v.text, v.list.dirs[e.dir], px(TRASH_TEXT - 2, scale), room * scale, .Medium)
 			clay.TextDynamic(folder, path_text(TRASH_TEXT - 2, ui.DIM))
+			if d.permanent do clay.TextDynamic("This can't be undone.", path_text(TRASH_TEXT - 1, ui.FG))
 
 			if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}, childGap = 8, padding = {top = 8}}}) {
 				if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
 				button(v, "trash_no", "Cancel", TRASH_BUTTON_HOVER if d.hover == .Cancel else TRASH_BUTTON)
-				button(v, "trash_yes", "Move to Trash", TRASH_RED_HOVER if d.hover == .Trash else TRASH_RED)
+				button(v, "trash_yes", "Delete" if d.permanent else "Move to Trash", TRASH_RED_HOVER if d.hover == .Trash else TRASH_RED)
 			}
 		}
 	}

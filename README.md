@@ -26,7 +26,7 @@ A fast, GPU-accelerated image viewer, written in [Odin](https://odin-lang.org).
 - RAW: instant preview, full develop from sensor data, exposure / white balance / highlights panel
 - RAW+JPEG pairs show once, with a switch
 - Color managed: embedded ICC profiles converted on the GPU
-- Remote folders over ssh; thumbnails are made on the host
+- Remote folders over ssh; thumbnails are made on the host, and Move to Trash uses the host's trash
 - Command palette with fuzzy search over photos, folders and commands
 - Info drawer with EXIF: camera, lens, exposure, location
 - Thumbnail cache on disk, so folders reopen instantly
@@ -109,6 +109,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `Shift`+`F` | Folder headers |
 | `b` | Folder view |
 | `Esc`, `Backspace`, `Cmd`+`↑` | Folder view: up a folder |
+| `Cmd`+`Backspace` / `Cmd`+`Opt`+`Backspace` | Move to Trash / delete permanently |
 | `f` | Fullscreen |
 | `q` | Quit |
 
@@ -125,6 +126,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `Tab` | RAW+JPEG: switch |
 | `i` | Info drawer |
 | `Cmd`+`C` / `Cmd`+`Opt`+`C` | Copy image / path |
+| `Cmd`+`Backspace` / `Cmd`+`Opt`+`Backspace` | Move to Trash / delete permanently |
 | `f` | Fullscreen |
 | `Enter`, `Esc`, `q` | Back to grid |
 

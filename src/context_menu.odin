@@ -17,8 +17,9 @@ import SDL "vendor:sdl3"
 // click outside closes it. While open it takes all keyboard, pointer and
 // scroll input, like the palette.
 //
-// Move to Trash asks first (trash_dialog.odin), then takes the photo out of
-// the list in place: the grid keeps its scroll position and selects the
+// Move to Trash and Delete Permanently ask first (trash_dialog.odin), and
+// work on photos on other machines too. Then the photo leaves the list in
+// place: the grid keeps its scroll position and selects the
 // photo after it, and image mode shows the next one.
 //
 // Sizes are points.
@@ -37,6 +38,7 @@ Menu_Item :: enum u8 {
 	Copy_Image,
 	Copy_Path,
 	Trash,
+	Delete,
 }
 
 Menu :: struct {
@@ -82,11 +84,12 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 		m.count += 1
 	}
 	if v.mode == .Grid do add(m, .Open)
-	local := pos < 0 || !library.is_remote(v.list, id_at(v, pos))
-	if local do add(m, .Reveal)
+	remote := pos >= 0 && library.is_remote(v.list, id_at(v, pos))
+	if !remote do add(m, .Reveal)
 	if pos >= 0 do add(m, .Copy_Image)
 	add(m, .Copy_Path)
-	if pos >= 0 && local && platform.CAN_TRASH do add(m, .Trash)
+	if pos >= 0 && (remote || platform.CAN_TRASH) do add(m, .Trash)
+	if pos >= 0 do add(m, .Delete)
 
 	// Opens down and right of the pointer, or up and left where it wouldn't fit.
 	w, h := f32(MENU_W), menu_height(m)
@@ -181,8 +184,8 @@ menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 		if !SDL.SetClipboardText(strings.clone_to_cstring(path, context.temp_allocator)) {
 			log.warnf("can't copy to the clipboard: %s", SDL.GetError())
 		}
-	case .Trash:
-		trash_ask(v, v.cur if c < 0 else cell_pos(v, c))
+	case .Trash, .Delete:
+		if v.trash.job == nil do trash_ask(v, v.cur if c < 0 else cell_pos(v, c), item == .Delete)
 	}
 }
 
@@ -212,8 +215,15 @@ item_at :: proc(v: ^Viewer, down: bool) -> int {
 @(private = "file")
 menu_height :: proc(m: ^Menu) -> f32 {
 	h := f32(2 * MENU_PAD + m.count * MENU_ROW_H)
-	for item in m.items[:m.count] do if item == .Trash do h += MENU_SEP_H
+	for i in 0 ..< m.count do if separates(m, i) do h += MENU_SEP_H
 	return h
+}
+
+// Whether a line goes above item i: before the first of Trash and Delete.
+@(private = "file")
+separates :: proc(m: ^Menu, i: int) -> bool {
+	DESTRUCTIVE :: bit_set[Menu_Item]{.Trash, .Delete}
+	return m.items[i] in DESTRUCTIVE && (i == 0 || m.items[i - 1] not_in DESTRUCTIVE)
 }
 
 @(private = "file")
@@ -229,6 +239,8 @@ item_label :: proc(item: Menu_Item, folder: bool) -> (name, keys: string) {
 		return "Copy Folder Path" if folder else "Copy Path", "" if folder else "⌥⌘C"
 	case .Trash:
 		return "Move to Trash…", "⌘⌫"
+	case .Delete:
+		return "Delete Permanently…", "⌥⌘⌫"
 	}
 	return "", ""
 }
@@ -259,7 +271,7 @@ layout_menu :: proc(v: ^Viewer) {
 			border = {color = CHROME_EDGE, width = clay.BorderOutside(1)},
 		}) {
 			for item, i in m.items[:m.count] {
-				if item == .Trash {
+				if separates(m, i) {
 					if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(MENU_SEP_H)}, padding = {left = 8, right = 8}, childAlignment = {y = .Center}}}) {
 						if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingFixed(1)}}, backgroundColor = CHROME_EDGE}) {}
 					}
@@ -305,15 +317,23 @@ selected_pos :: proc(v: ^Viewer) -> int {
 	return cell_pos(v, cur_cell(v)) if v.mode == .Grid else v.cur
 }
 
-// Whether the selected photo can go to the trash.
+// Whether the selected photo can be deleted, when no other is going.
+can_delete :: proc(v: ^Viewer) -> bool {
+	return !v.scanning && v.n > 0 && v.trash.job == nil && selected_pos(v) >= 0
+}
+
+// Whether the selected photo can go to the trash: this machine's, or the
+// host's for one on another machine.
 can_trash :: proc(v: ^Viewer) -> bool {
-	if !platform.CAN_TRASH || v.scanning || v.n == 0 do return false
-	p := selected_pos(v)
-	return p >= 0 && !library.is_remote(v.list, id_at(v, p))
+	return can_delete(v) && (platform.CAN_TRASH || library.is_remote(v.list, id_at(v, selected_pos(v))))
 }
 
 trash_selected :: proc(v: ^Viewer) {
 	if can_trash(v) do trash_ask(v, selected_pos(v))
+}
+
+delete_selected :: proc(v: ^Viewer) {
+	if can_delete(v) do trash_ask(v, selected_pos(v), permanent = true)
 }
 
 // Takes the photo at position p out of the list and the grid, keeping what

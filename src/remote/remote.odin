@@ -72,6 +72,7 @@ Conn :: struct {
 	mutex:      sync.Mutex,
 	cancelled:  bool, // pixe is quitting: start nothing more
 	scan:       Proc, // the walk, then the upload if needed
+	op:         Proc, // a trash or delete
 	session:    Session, // thumbnails and previews; see session.odin
 }
 
@@ -145,22 +146,41 @@ open :: proc(r: ^library.Remote, flags: []string) -> (out: io.Reader, err: strin
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, "scan", string(hex.encode(transmute([]u8)c.path, context.temp_allocator)))
 	append(&args, ..flags)
+	if err = start_helper(c, &c.scan, ..args[:]); err != "" do return
+	return os.to_reader(c.scan.out), ""
+}
+
+// Moves the file at list path `path` ("host:/abs/name") to the host's
+// freedesktop.org Trash, or with `permanent` deletes it. Returns "" or why
+// not. Waits for the host, so not on the main thread; one at a time.
+remove :: proc(c: ^Conn, path: string, permanent: bool) -> string {
+	file := string(hex.encode(transmute([]u8)path[len(c.host) + 1:], context.temp_allocator))
+	if err := start_helper(c, &c.op, "delete" if permanent else "trash", file); err != "" do return err
+	code, msg := finish(c, &c.op)
+	if code == 0 do return ""
+	return msg if msg != "" else "the host didn't say why"
+}
+
+// Starts the helper with `args` (the mode, then its arguments) as `pr`, past
+// REMOTE_MAGIC, uploading it first if the host doesn't have this build.
+@(private = "file")
+start_helper :: proc(c: ^Conn, pr: ^Proc, args: ..string) -> string {
 	for attempt in 0 ..< 2 {
-		if err = start(c, &c.scan, nil, ..args[:]); err != "" do return
+		if err := start(c, pr, nil, ..args); err != "" do return err
 		magic: [len(library.REMOTE_MAGIC)]u8
-		n, _ := io.read_full(os.to_reader(c.scan.out), magic[:])
-		if string(magic[:n]) == library.REMOTE_MAGIC do return os.to_reader(c.scan.out), ""
+		n, _ := io.read_full(os.to_reader(pr.out), magic[:])
+		if string(magic[:n]) == library.REMOTE_MAGIC do return ""
 
 		// Not the helper: the script, which says why on stderr (or which
 		// helper it needs on stdout).
-		code, msg := finish(c, &c.scan)
+		code, msg := finish(c, pr)
 		if code == EXIT_UPLOAD && attempt == 0 {
-			if err = upload(c, &c.scan, strings.trim_space(string(magic[:n]))); err != "" do return
+			if err := upload(c, pr, strings.trim_space(string(magic[:n]))); err != "" do return err
 			continue
 		}
-		return {}, msg
+		return msg if msg != "" else "pixe-remote didn't start"
 	}
-	return {}, "pixe-remote didn't start after it was uploaded"
+	return "pixe-remote didn't start after it was uploaded"
 }
 
 // The binary for `arch` goes to the host through stdin, with ssh run as `pr`.
@@ -289,6 +309,6 @@ cancel :: proc(r: ^library.Remote) {
 	c := (^Conn)(r)
 	sync.guard(&c.mutex)
 	c.cancelled = true
-	for pr in ([]^Proc{&c.scan, &c.session.serve}) do if pr.running do _ = os.process_kill(pr.p)
+	for pr in ([]^Proc{&c.scan, &c.op, &c.session.serve}) do if pr.running do _ = os.process_kill(pr.p)
 	sync.cond_broadcast(&c.session.cond)
 }
