@@ -21,6 +21,7 @@ A fast, GPU-accelerated image viewer, written in [Odin](https://odin-lang.org).
 - Opens instantly; the grid fills while folders are scanned recursively
 - Justified thumbnail grid with momentum scrolling and pinch to resize
 - Folder headers, month headers (sorted by date), or a folder-at-a-time view
+- Date scrubber down the right edge with a date sort: click or drag to jump to a month
 - A bar over the grid with the folder, photo count, sort and view; click the sort or view to change it
 - Swipe between images with momentum; pinch, zoom, pan, rotate
 - Animated GIF and WebP, also on hover in the grid

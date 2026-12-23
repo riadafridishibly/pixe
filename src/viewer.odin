@@ -312,8 +312,10 @@ run_viewer :: proc(opts: Options) -> bool {
 			// event; a plain wait on macOS sleeps through the signal. While
 			// scanning, it also paces the progress screen, even when the
 			// window is minimized and presenting doesn't block.
-			// Until the next GIF frame is due, at most.
-			if SDL.WaitEventTimeout(&ev, gif_player_wait_ms(&v, SCAN_POLL_MS if v.scanning else 250)) do running = handle_event(&v, ev, shim)
+			// A date scrubber drag holding back thumbnails loads them once
+			// the pointer rests. Until the next GIF frame is due, at most.
+			wait: i32 = SCAN_POLL_MS if v.scanning else SCRUB_WAIT_MS if v.grid.scrubbing && v.grid.refresh else 250
+			if SDL.WaitEventTimeout(&ev, gif_player_wait_ms(&v, wait)) do running = handle_event(&v, ev, shim)
 			last = time.tick_now()
 		}
 		watchdog_mark(wd, .Events)
@@ -643,6 +645,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.palette.open do palette_text(v, ev.text.text)
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
+		if ev.button.clicks % 2 == 1 do v.grid.scrub_click = false // grid_click sets it, unless something else takes the click
 		if v.palette.open {
 			if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 {
 				// The second click of a double click here isn't one on the image.
@@ -680,6 +683,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if ev.button.button == SDL.BUTTON_LEFT {
 			v.view.dragging = false
 			chrome_release(v)
+			scrub_release(v)
 		}
 	case .MOUSE_MOTION:
 		if v.palette.open {
@@ -1179,6 +1183,7 @@ cancel_gestures :: proc(v: ^Viewer) {
 	v.view.dragging = false
 	v.grid.tracking = false
 	chrome_release(v)
+	scrub_release(v)
 }
 
 @(private = "file")

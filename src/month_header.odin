@@ -22,7 +22,7 @@ toggle_months :: proc(v: ^Viewer) {
 	set_sections(v, folders = false, months = !by_month(v))
 }
 
-// The months of the list, one per section of the grid.
+// The months of the list, for the month headers and the date scrubber.
 months_build :: proc(v: ^Viewer) {
 	by_taken := v.list.sort.key == .Taken
 	library.list_months(v.list, v.dates[:] if by_taken else nil, library.month_span if by_taken else modified_month, &v.grid.month_list)

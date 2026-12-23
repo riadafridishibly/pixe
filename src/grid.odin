@@ -77,7 +77,7 @@ Grid :: struct {
 	dirty:       bool, // relayout before the next use
 	folders:     bool, // a section per folder, with a header
 	months:      bool, // a section per month, with a header; see by_month
-	month_list:  [dynamic]library.Month, // by section, while by_month
+	month_list:  [dynamic]library.Month, // while has_scrubber; by section, while by_month
 	row_height:  f32, // target, points
 	pinch_base:  f32,
 	scroll:      f32, // content y at the top of the view, points
@@ -107,6 +107,10 @@ Grid :: struct {
 	pointer_in:  bool, // the pointer is in the window; where it is is paths.pointer
 	hover:       int, // the cell under the pointer, -1 for none
 	bar_hover:   bool, // the pointer is on the bar, where a click scrolls to the top of the section
+	scrubbing:   bool, // dragging in the date scrubber
+	scrub_click: bool, // the last odd click of a fast run was in the scrubber
+	scrub_y:     f32, // the pointer on the scrubber's track, -1 when it isn't there
+	scrub_seen:  f32, // scroll at the last scrub_fast
 	reading:     int, // percent of the dates read, for the bar; -1 when it doesn't show
 }
 
@@ -117,6 +121,7 @@ grid_init :: proc(v: ^Viewer) {
 	v.grid.dirty = true
 	v.grid.lo, v.grid.hi = 0, -1
 	v.grid.hover = -1
+	v.grid.scrub_y = -1
 	roots_init(v)
 }
 
@@ -148,7 +153,7 @@ grid_forget :: proc(v: ^Viewer) {
 	feed.destroy(&g.feed)
 	g.feed = {}
 	g.scroll, g.target, g.vel = 0, 0, 0
-	g.animating, g.coasting, g.tracking = false, false, false
+	g.animating, g.coasting, g.tracking, g.scrubbing = false, false, false, false
 	g.has_desired = false
 	g.lo, g.hi = 0, -1
 	g.hover = -1
@@ -241,7 +246,7 @@ enter_image :: proc(v: ^Viewer, pos: int) {
 	g := &v.grid
 	v.mode = .Image
 	v.cur = pos
-	g.animating, g.coasting, g.tracking = false, false, false
+	g.animating, g.coasting, g.tracking, g.scrubbing = false, false, false, false
 	// Queued thumbnails would hold up the image's own decode.
 	g.lo, g.hi = 0, -1
 	set_thumb_range(v, g.lo, g.hi)
@@ -260,7 +265,7 @@ enter_image :: proc(v: ^Viewer, pos: int) {
 
 grid_params :: proc(v: ^Viewer) -> feed.Params {
 	return {
-		width = v.pts_w,
+		width = grid_width(v),
 		row_height = v.grid.row_height,
 		max_row_height = v.pts_h * 0.7,
 		gap = GRID_GAP,
@@ -294,6 +299,8 @@ grid_relayout :: proc(v: ^Viewer) {
 		else do anchor = -1
 	}
 
+	if has_scrubber(v) do months_build(v)
+	else do g.scrubbing = false
 	clear(&f.sections)
 	if browsing(v) {
 		// The folder tiles, then the folder's own photos on rows of their own.
@@ -301,7 +308,6 @@ grid_relayout :: proc(v: ^Viewer) {
 		if len(b.folders) > 0 do append(&f.sections, feed.Section{first = 0, count = len(b.folders), footer = TILE_CAPTION})
 		if b.count > 0 do append(&f.sections, feed.Section{first = len(b.folders), count = b.count})
 	} else if by_month(v) {
-		months_build(v)
 		for m in g.month_list do append(&f.sections, feed.Section{first = m.first, count = m.count})
 	} else if g.folders && v.list != nil {
 		start := 0
@@ -339,9 +345,10 @@ grid_relayout :: proc(v: ^Viewer) {
 	v.dirty = true
 }
 
-// Whether the grid is scrolling, or held by fingers on the trackpad.
+// Whether the grid is scrolling, or held by fingers on the trackpad or by the
+// date scrubber.
 grid_moving :: proc(v: ^Viewer) -> bool {
-	return v.grid.animating || v.grid.coasting || v.grid.tracking
+	return v.grid.animating || v.grid.coasting || v.grid.tracking || v.grid.scrubbing
 }
 
 max_scroll :: proc(v: ^Viewer) -> f32 {
@@ -570,11 +577,17 @@ grid_open :: proc(v: ^Viewer, c: int) {
 
 // A click opens the folder or photo under it. Fast clicks come in pairs:
 // the second of each is the rest of a double click, which the first already
-// handled. x, y in points from the window's top left.
+// handled. In the date scrubber both count, but not a second click whose
+// first picked something in a menu over it. x, y in points from the window's
+// top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
+	g := &v.grid
+	if clicks % 2 == 1 || g.scrub_click {
+		g.scrub_click = scrub_press(v, x, y)
+		if g.scrub_click do return
+	}
 	if clicks % 2 == 0 do return
 	if path_click(v, x, y) || bar_click(v, y) do return
-	g := &v.grid
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)
@@ -584,6 +597,7 @@ grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
 grid_motion :: proc(v: ^Viewer, x, y: f32) {
 	v.grid.pointer_in = true
 	path_motion(v, x, y)
+	if v.grid.scrubbing do scrub_to(v, y)
 	grid_hover(v)
 }
 
@@ -593,7 +607,7 @@ grid_leave :: proc(v: ^Viewer) {
 	grid_hover(v)
 }
 
-// Follows the pointer to the tile or section a click would go to. Path
+// Follows the pointer to the tile, section or date a click would go to. Path
 // segments and buttons keep their own hover. Also run each frame, as the grid
 // scrolls under a still pointer.
 @(private = "file")
@@ -601,12 +615,13 @@ grid_hover :: proc(v: ^Viewer) {
 	g := &v.grid
 	x, y := g.paths.pointer.x, g.paths.pointer.y
 	cell, bar := -1, false
-	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 {
+	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 && !g.scrubbing {
 		if y < BAR_HEIGHT do bar = bar_section(v) >= 0
 		else do cell = feed.hit(&g.feed, x, y + g.scroll)
 	}
-	if cell != g.hover || bar != g.bar_hover do v.dirty = true
-	g.hover, g.bar_hover = cell, bar
+	scrub := scrub_pointer(v)
+	if cell != g.hover || bar != g.bar_hover || scrub != g.scrub_y do v.dirty = true
+	g.hover, g.bar_hover, g.scrub_y = cell, bar, scrub
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {
@@ -644,6 +659,7 @@ reset_thumb_range :: proc(v: ^Viewer) {
 refresh_thumbs :: proc(v: ^Viewer) {
 	g := &v.grid
 	if !g.refresh || v.mode != .Grid || len(g.feed.cell_x) != cell_count(v) do return
+	if scrub_fast(v) do return // still to do once the drag slows
 	g.refresh = false
 	margin := v.pts_h * THUMB_MARGIN
 	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
@@ -867,6 +883,7 @@ render_grid :: proc(v: ^Viewer) {
 		}
 	}
 	layout_paths(v)
+	draw_scrubber(v)
 	layout_menu(v)
 	layout_trash_dialog(v)
 	layout_palette(v)
