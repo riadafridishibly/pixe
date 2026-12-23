@@ -28,6 +28,7 @@ import SDL "vendor:sdl3"
 
 KEEP_RADIUS :: 4 // textures kept on each side of the current image
 PREFETCH_ORDER :: [?]int{0, 1, -1, 2, -2, 3, -3}
+PLACEHOLDER_RADIUS :: 16 // cached thumbnails loaded on each side, to draw until the images are decoded
 STRIP_SLOTS :: 3 // neighbors drawn on each side while swiping
 CLEAR_COLOR :: [4]f32{0.08, 0.08, 0.08, 1}
 SIDE_FADE_IN :: 0.08 // seconds
@@ -150,6 +151,7 @@ Viewer :: struct {
 	warned:        map[int]bool, // entry ids whose decode warning was logged
 	title_at:      time.Tick,
 	loader:        Loader,
+	thumb_loader:  Loader, // placeholders for image mode, which would wait behind the decodes in `loader`
 	headers:       Headers,
 	cache:         ^cache.Cache, // nil without the disk cache
 	results:       [dynamic]Decode_Result,
@@ -280,9 +282,12 @@ run_viewer :: proc(opts: Options) -> bool {
 
 	loader_init(&v.loader, max(2, os.get_processor_core_count() - 1), SDL.RegisterEvents(1), v.r.device)
 	v.loader.cache = v.cache
+	loader_init(&v.thumb_loader, 1, v.loader.wake_type, v.r.device)
+	v.thumb_loader.cache = v.cache
 	defer {
 		gif_player_stop(&v) // a decode task still running frees it in loader_destroy
 		loader_destroy(&v.loader)
+		loader_destroy(&v.thumb_loader)
 		gif_inbox_destroy(&v)
 		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
 		for _, &s in v.slots do slot_destroy(&v, &s)
@@ -516,6 +521,7 @@ rescan :: proc(v: ^Viewer) {
 	for &r in v.results do result_destroy(&v.loader, &r)
 	clear(&v.results)
 	loader_restart(&v.loader)
+	loader_restart(&v.thumb_loader)
 	cache.unload(v.cache)
 	for _, &s in v.slots do slot_destroy(v, &s)
 	clear(&v.slots)
@@ -848,6 +854,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
 	for r in v.opts.remotes do remote.set_preview_center((^remote.Conn)(r), v.cur, v.n, KEEP_RADIUS)
 	headers_set_center(&v.headers, id_at(v, v.cur))
+	request_placeholders(v)
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
 		id := id_at(v, pos)
@@ -877,9 +884,34 @@ refresh_neighbors :: proc(v: ^Viewer) {
 	drop_far_full_size(v)
 }
 
+// Loads the disk cache's thumbnails around the current image, which
+// draw_image shows until the images are decoded. They take a few ms each, so
+// they reach further than the decodes do. An image without one isn't given
+// one here: that takes as long as the decode it would stand in for.
+@(private = "file")
+request_placeholders :: proc(v: ^Viewer) {
+	if v.cache == nil || v.scanning do return
+	g := &v.grid
+	g.tick += 1
+	px := int(f32(v.cache.opts.thumb_px) * THUMB_OVERSAMPLE)
+	for i in 0 ..= 2 * PLACEHOLDER_RADIUS {
+		d := (i + 1) / 2 if i % 2 == 1 else -i / 2 // nearest first
+		id := id_at(v, wrap(v, v.cur + d))
+		if t, ok := &g.thumbs[id]; ok {
+			t.seen = g.tick
+			continue
+		}
+		if id in g.requested do continue
+		if _, _, cached := cache.thumb_lookup(v.cache, id, context.temp_allocator); !cached do continue
+		g.requested[id] = px
+		loader_request(&v.thumb_loader, path_of(v, id), id, -1, px, thumb = true, disk = true, cache_only = .Retry)
+	}
+}
+
 @(private = "file")
 process_results :: proc(v: ^Viewer) {
 	loader_drain(&v.loader, &v.results)
+	loader_drain(&v.thumb_loader, &v.results)
 	budget := UPLOAD_BUDGET
 	skipped := false
 	defer if skipped && v.mode == .Image do refresh_neighbors(v) // re-request any we came back to
@@ -889,6 +921,7 @@ process_results :: proc(v: ^Viewer) {
 		// Asked for before its photo went to the trash.
 		if pos_of(v, r.id) < 0 do continue
 		if r.thumb {
+			if r.skipped do skipped = true // asked for by the grid, now wanted as a placeholder
 			if add_thumb(v, &r) do budget -= 1
 			continue
 		}
@@ -1332,7 +1365,12 @@ render_scan_screen :: proc(v: ^Viewer) {
 @(private = "file")
 draw_image :: proc(v: ^Viewer, d: Draw) {
 	s, ok := v.slots[id_at(v, d.pos)]
-	if !ok || s.tex.handle == nil || d.opacity <= 0 do return
+	if !ok {
+		// Not decoded yet: its thumbnail, if there is one.
+		t := v.grid.thumbs[id_at(v, d.pos)]
+		s = {tex = t.tex, orientation = t.orientation, transform = t.transform, aspect = aspect_of(v, d.pos)}
+	}
+	if s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
 	tex, _, xf := slot_texture(s)
 	if t, playing := gif_player_texture(v, id_at(v, d.pos)); playing do tex, xf = t, nil // frames are sRGB

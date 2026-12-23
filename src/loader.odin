@@ -82,7 +82,7 @@ Loader :: struct {
 // of another machine's image (#57) can only be read from the disk cache.
 Cache_Only :: enum u8 {
 	No,
-	Retry, // found in the cache by the grid: if it's gone or unreadable, skip it, so the grid asks the host again
+	Retry, // found in the cache: if it's gone or unreadable, skip it, so the grid asks the host again and image mode does without
 	Fail, // just stored from the host: if it can't be read back, fail
 }
 
@@ -224,10 +224,10 @@ run_job :: proc(task: thread.Task) {
 @(private = "file")
 is_stale :: proc(l: ^Loader, job: ^Job) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
+	if job.pos < 0 do return false
 	if job.thumb do return job.pos < sync.atomic_load(&l.thumb_lo) || job.pos > sync.atomic_load(&l.thumb_hi)
-	pos := job.pos
-	if pos < 0 || l.radius <= 0 || l.count == 0 do return false
-	d := ((pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
+	if l.radius <= 0 || l.count == 0 do return false
+	d := ((job.pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
 	return min(d, l.count - d) > l.radius
 }
 

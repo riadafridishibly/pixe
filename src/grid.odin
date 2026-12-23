@@ -717,7 +717,8 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	for p := vis_lo - 1; p >= lo; p -= 1 do want(v, p, px, disk)
 }
 
-// Takes a finished thumbnail decode. Returns true when it uploaded a texture.
+// Takes a finished thumbnail decode, for the grid or as a placeholder in
+// image mode. Returns true when it uploaded a texture.
 add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	g := &v.grid
 	if asked, ok := g.requested[r.id]; ok && asked == r.max_px do delete_key(&g.requested, r.id)
@@ -730,8 +731,14 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
 		set_aspect(v, r.id, aspect)
 	}
-	c := cell_of_id(v, r.id)
-	if v.mode != .Grid || c < 0 || c < g.lo || c > g.hi do return false
+	budget := THUMB_BUDGET
+	if v.mode == .Grid {
+		c := cell_of_id(v, r.id)
+		if c < 0 || c < g.lo || c > g.hi do return false
+	} else {
+		if abs(rel(v, pos_of(v, r.id))) > PLACEHOLDER_RADIUS do return false
+		budget = THUMB_BUDGET_IMAGE
+	}
 	if r.err != .None {
 		if !(r.id in g.logged) {
 			g.logged[r.id] = true
@@ -753,7 +760,7 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	if old, had := &g.thumbs[r.id]; had do drop_texture(v, &old.tex)
 	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, max_px = r.max_px, seen = g.tick}
 	g.thumb_bytes += texture_bytes(tex)
-	evict_thumbs(v, THUMB_BUDGET, g.lo, g.hi)
+	evict_thumbs(v, budget, g.lo, g.hi)
 	v.dirty = true
 	if v.opts.stats {
 		from := "cached" if r.cache_hit else "made" if r.disk else "original"
