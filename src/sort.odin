@@ -53,7 +53,7 @@ apply_sort :: proc(v: ^Viewer) -> bool {
 	return true
 }
 
-// Sorts again and shows the result. In the grid, the selected photo stays
+// Sorts again and lays the grid out, in grid mode only. The selected photo stays
 // where it is on screen, or the first one shown if the selection isn't on
 // screen. At the top with the first photo selected, the view stays at the top.
 resort :: proc(v: ^Viewer) {
@@ -61,15 +61,6 @@ resort :: proc(v: ^Viewer) {
 	f := &g.feed
 	v.resort = false
 	if v.list == nil || v.n == 0 do return
-	if v.mode == .Image {
-		if !apply_sort(v) do return
-		g.browse.fresh = true
-		g.dirty = true
-		refresh_neighbors(v)
-		set_title(v)
-		return
-	}
-
 	if g.dirty do grid_relayout(v)
 	cur := cur_cell(v)
 	first, end := feed.positions_in(f, g.scroll, g.scroll + v.pts_h)

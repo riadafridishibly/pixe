@@ -169,7 +169,8 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 // never overwritten.
 //
 // The dates go in with them. Once the pass is over, the date sort is done
-// again if there were new ones.
+// again if there were new ones; with a photo open, on the way back to the
+// grid, so its neighbours don't change.
 apply_headers :: proc(v: ^Viewer) {
 	g := &v.grid
 	finished := headers_drain(&v.headers, &g.headers)
@@ -220,6 +221,12 @@ enter_grid :: proc(v: ^Viewer) {
 	g := &v.grid
 	g.dirty = true
 	g.has_desired = false
+	// Dates read while the photo was open. Not resort(), which may select
+	// another photo at the top of the grid.
+	if v.resort {
+		v.resort = false
+		if apply_sort(v) do g.browse.fresh = true
+	}
 	browse_follow(v)
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)
@@ -324,6 +331,11 @@ grid_relayout :: proc(v: ^Viewer) {
 	clamp_scroll(v)
 	g.refresh = true
 	v.dirty = true
+}
+
+// Whether the grid is scrolling, or held by fingers on the trackpad.
+grid_moving :: proc(v: ^Viewer) -> bool {
+	return v.grid.animating || v.grid.coasting || v.grid.tracking
 }
 
 max_scroll :: proc(v: ^Viewer) -> f32 {

@@ -142,7 +142,7 @@ Viewer :: struct {
 	sort_key:      library.Sort_Key,
 	dates:         [dynamic]i64, // by entry id: date taken, or the fallback once a sort needed it; see sort.odin
 	new_dates:     bool, // the header pass read dates the last sort by date taken didn't have
-	resort:        bool, // sort again as soon as nothing is moving
+	resort:        bool, // sort again once the grid is shown and still
 	slots:         map[int]Slot, // by entry id
 	requested:     map[int]bool, // by entry id: whether the request is for the RAW file
 	raw_mode:      bool, // the JPEG | RAW switch: show RAW+JPEG pairs by their RAW file
@@ -330,7 +330,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		watchdog_mark(wd, .Results)
 		process_results(&v)
 		apply_headers(&v)
-		if v.resort && v.state == .Idle && !overlay_open(&v) do resort(&v)
+		if v.resort && v.mode == .Grid && !grid_moving(&v) && !overlay_open(&v) do resort(&v)
 		gif_player_sync(&v)
 		gif_player_step(&v)
 		watchdog_mark(wd, .Animate)
