@@ -47,7 +47,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 		}
 		if type == .LNK {
 			// Links to image files count; links to folders are not followed.
-			if !is_supported(name) do continue
+			if !wanted(s, name) do continue
 			if posix.fstatat(posix.dirfd(d), cname, &st, {}) != .OK || !posix.S_ISREG(st.st_mode) do continue
 			type = .REG
 		}
@@ -60,7 +60,7 @@ read_dir :: proc(s: ^Scanner, job: Dir_Job, names: ^[dynamic]Found, subdirs: ^[d
 				drop_folder(names, subdirs)
 				return 0, true
 			}
-			if is_supported(name) && !(job.skip_start && name == s.skip_name) {
+			if wanted(s, name) && !(job.skip_start && name == s.skip_name) {
 				// Followed for links, so it describes the image itself.
 				if posix.fstatat(posix.dirfd(d), cname, &st, {}) != .OK {
 					if posix.get_errno() != .ENOENT do ok = false // not just deleted since

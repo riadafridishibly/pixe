@@ -5,41 +5,116 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
+// What a file is, going by its extension alone: the walk never opens files.
+Kind :: enum u8 {
+	Jpeg,
+	Png,
+	Gif,
+	Webp,
+	Heic,
+	Jp2,
+	Dng,
+	Arw,
+	Cr2,
+	Nef,
+	Nrw,
+}
+Kinds :: bit_set[Kind;u32]
+
+// TIFF-based RAW formats whose embedded JPEG previews decode/raw.odin finds.
+RAW_KINDS :: Kinds{.Dng, .Arw, .Cr2, .Nef, .Nrw}
+// These decode through ImageIO, so only macOS lists them for now (#38).
+// pixe-remote, built for Linux, leaves them out of remote folders.
+IMAGEIO_KINDS :: Kinds{.Heic, .Jp2}
+
+@(private = "file", rodata)
+EXTENSIONS := [?]struct {
+	ext:  string,
+	kind: Kind,
+} {
+	{".jpg", .Jpeg},
+	{".jpeg", .Jpeg},
+	{".jpe", .Jpeg},
+	{".png", .Png},
+	{".gif", .Gif},
+	{".webp", .Webp},
+	{".heic", .Heic},
+	{".heif", .Heic},
+	{".jp2", .Jp2},
+	{".dng", .Dng},
+	{".arw", .Arw},
+	{".cr2", .Cr2},
+	{".nef", .Nef},
+	{".nrw", .Nrw},
+}
+
+// False for files that aren't images this build can show.
+kind_of :: proc(name: string) -> (kind: Kind, ok: bool) {
+	ext := filepath.ext(name)
+	for e in EXTENSIONS do if strings.equal_fold(ext, e.ext) {
+		when ODIN_OS != .Darwin do if e.kind in IMAGEIO_KINDS do return
+		return e.kind, true
+	}
+	return
+}
+
 is_supported :: proc(name: string) -> bool {
-	return is_jpeg(name) || is_raw(name) || strings.equal_fold(filepath.ext(name), ".png") || is_gif(name) || is_webp(name) || is_imageio(name)
+	_, ok := kind_of(name)
+	return ok
 }
 
 is_gif :: proc(name: string) -> bool {
-	return strings.equal_fold(filepath.ext(name), ".gif")
+	kind, ok := kind_of(name)
+	return ok && kind == .Gif
 }
 
 is_webp :: proc(name: string) -> bool {
-	return strings.equal_fold(filepath.ext(name), ".webp")
+	kind, ok := kind_of(name)
+	return ok && kind == .Webp
 }
 
-// HEIC and JPEG 2000 decode through ImageIO, so only macOS lists them for
-// now (#38). pixe-remote, built for Linux, leaves them out of remote folders.
-IMAGEIO_EXTENSIONS :: [?]string{".heic", ".heif", ".jp2"}
-
 is_imageio :: proc(name: string) -> bool {
-	when ODIN_OS != .Darwin do return false
-	ext := filepath.ext(name)
-	for e in IMAGEIO_EXTENSIONS do if strings.equal_fold(ext, e) do return true
-	return false
+	kind, ok := kind_of(name)
+	return ok && kind in IMAGEIO_KINDS
 }
 
 is_jpeg :: proc(name: string) -> bool {
-	ext := filepath.ext(name)
-	return strings.equal_fold(ext, ".jpg") || strings.equal_fold(ext, ".jpeg") || strings.equal_fold(ext, ".jpe")
+	kind, ok := kind_of(name)
+	return ok && kind == .Jpeg
 }
 
-// TIFF-based RAW formats whose embedded JPEG previews decode/raw.odin finds.
-RAW_EXTENSIONS :: [?]string{".dng", ".arw", ".cr2", ".nef", ".nrw"}
-
 is_raw :: proc(name: string) -> bool {
-	ext := filepath.ext(name)
-	for r in RAW_EXTENSIONS do if strings.equal_fold(ext, r) do return true
-	return false
+	kind, ok := kind_of(name)
+	return ok && kind in RAW_KINDS
+}
+
+// The kinds in a comma-separated list of extensions, such as "jpg,.CR2".
+// "raw" is every RAW format, and any extension of a kind stands for all of
+// them (jpg, jpeg). False if one isn't known. Kinds only macOS can show are
+// known everywhere, so pixe can name them to pixe-remote.
+parse_kinds :: proc(text: string) -> (kinds: Kinds, ok: bool) {
+	rest := text
+	for part in strings.split_iterator(&rest, ",") {
+		name := strings.trim_prefix(part, ".")
+		found: Kinds
+		if strings.equal_fold(name, "raw") do found = RAW_KINDS
+		for e in EXTENSIONS do if strings.equal_fold(name, e.ext[1:]) do found = {e.kind}
+		if found == {} do return {}, false
+		kinds += found
+	}
+	return kinds, kinds != {}
+}
+
+// A list parse_kinds reads back.
+format_kinds :: proc(kinds: Kinds, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	left := kinds
+	for e in EXTENSIONS do if e.kind in left {
+		if strings.builder_len(b) > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, e.ext[1:])
+		left -= {e.kind}
+	}
+	return strings.to_string(b)
 }
 
 // Image paths kept as a directory table plus file names, so each folder's

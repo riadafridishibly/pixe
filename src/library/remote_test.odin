@@ -113,15 +113,16 @@ thumb_requests_round_trip :: proc(t: ^testing.T) {
 // The helper's scanner reads back the options pixe's scanner was given.
 @(test)
 scan_flags_round_trip :: proc(t: ^testing.T) {
-	for i in 0 ..< 16 {
-		s := Scanner{hidden = i & 1 != 0, no_skip = i & 2 != 0, recursive = i & 4 != 0, min_size = 20 << 10 if i & 8 != 0 else 0}
+	for i in 0 ..< 32 {
+		s := Scanner{hidden = i & 1 != 0, no_skip = i & 2 != 0, recursive = i & 4 != 0, min_size = 20 << 10 if i & 8 != 0 else 0, skip_kinds = ~Kinds{.Jpeg} if i & 16 != 0 else {}}
 		got := Scanner{recursive = true}
 		for f in scan_flags(&s) do testing.expect(t, parse_scan_flag(f, &got))
-		testing.expect(t, got.hidden == s.hidden && got.no_skip == s.no_skip && got.recursive == s.recursive && got.min_size == s.min_size)
+		testing.expect(t, got.hidden == s.hidden && got.no_skip == s.no_skip && got.recursive == s.recursive && got.min_size == s.min_size && got.skip_kinds == s.skip_kinds)
 	}
 	got: Scanner
 	testing.expect(t, !parse_scan_flag("--bogus", &got))
 	testing.expect(t, !parse_scan_flag("--min-size=x", &got))
+	testing.expect(t, !parse_scan_flag("--no-ext=mp4", &got))
 }
 
 @(test)
