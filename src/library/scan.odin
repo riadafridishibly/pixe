@@ -37,6 +37,7 @@ Scanner :: struct {
 	hidden:      bool, // also walk names starting with "."; set before scan_start
 	no_skip:     bool, // also walk the folders skip_dir leaves out; set before scan_start
 	min_size:    i64, // bytes; the walk leaves out smaller images (a pair by its JPEG); set before scan_start
+	skip_kinds:  Kinds, // the walk leaves these out, before pairing; set before scan_start
 	recursive:   bool, // scan_start's
 
 	mutex:       sync.Mutex,
@@ -131,6 +132,14 @@ skip_entry :: proc(s: ^Scanner, name: string) -> bool {
 SKIP_DIRS :: [?]string{"node_modules", "bower_components", "__pycache__", "site-packages", "Pods", "DerivedData"}
 // App bundles and asset catalogs, where most icons on a Mac are.
 SKIP_DIR_EXTS :: [?]string{".app", ".framework", ".bundle", ".xcassets"}
+
+// Whether the walk lists a file of this name. Images given as arguments
+// don't go through here.
+@(private)
+wanted :: proc(s: ^Scanner, name: string) -> bool {
+	kind, ok := kind_of(name)
+	return ok && kind not_in s.skip_kinds
+}
 
 // Whether the walk leaves out subfolder `name` of folder `dir`.
 @(private)

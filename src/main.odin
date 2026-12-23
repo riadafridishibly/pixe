@@ -26,6 +26,9 @@ options:
   --no-skip         also scan node_modules, .app bundles and the like
   --min-size=SIZE   leave out images smaller than SIZE bytes (20k, 1m), such
                     as icons; images named on the command line still open
+  --ext=LIST        only list these file types, by extension (jpg,png); raw is
+                    every RAW format
+  --no-ext=LIST     leave out these file types; with --ext, taken out of that
   -j N              threads that scan folders (default: one per core, up to 16)
   --strip-gap=PTS   gap between images while swiping (default 20)
   --thumb-size=PTS  thumbnail row height (default 200)
@@ -50,6 +53,7 @@ Options :: struct {
 	hidden:       bool,
 	no_skip:      bool,
 	min_size:     i64,
+	skip_kinds:   library.Kinds, // from --ext and --no-ext
 	size:         int,
 	threads:      int,
 	scan_threads: int,
@@ -72,6 +76,7 @@ main :: proc() {
 	context.logger = log.create_console_logger(.Info when !ODIN_DEBUG else .Debug)
 
 	opts := Options{size = 512, strip_gap = 20, thumb_size = 200, cache = true, cache_px = 400, cache_q = 85, cache_gb = 5}
+	ext, no_ext: library.Kinds
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
@@ -107,6 +112,14 @@ main :: proc() {
 		case strings.has_prefix(arg, "--min-size="):
 			ok: bool
 			if opts.min_size, ok = library.parse_size(arg[len("--min-size="):]); !ok do bad_option(arg)
+		case strings.has_prefix(arg, "--ext="):
+			kinds, ok := library.parse_kinds(arg[len("--ext="):])
+			if !ok do bad_option(arg)
+			ext += kinds
+		case strings.has_prefix(arg, "--no-ext="):
+			kinds, ok := library.parse_kinds(arg[len("--no-ext="):])
+			if !ok do bad_option(arg)
+			no_ext += kinds
 		case strings.has_prefix(arg, "--cache-dir="):
 			opts.cache_dir = arg[len("--cache-dir="):]
 			if opts.cache_dir == "" do bad_option(arg)
@@ -140,6 +153,8 @@ main :: proc() {
 			append(&opts.inputs, arg)
 		}
 	}
+	opts.skip_kinds = no_ext
+	if ext != {} do opts.skip_kinds += ~ext
 	if opts.cache_dir == "" {
 		ok: bool
 		if opts.cache_dir, ok = cache.default_dir(); !ok {

@@ -80,6 +80,8 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `--hidden` | Include dotfiles |
 | `--no-skip` | Include `node_modules`, `.app`, etc. |
 | `--min-size=SIZE` | Skip images smaller than `SIZE` (`20k`, `1m`) |
+| `--ext=LIST` | Only list these file types (`jpg,png`; `raw` for every RAW format) |
+| `--no-ext=LIST` | Leave out these file types |
 | `-j N` | Scan threads (default: cores, max 16) |
 | `--thumb-size=PTS` | Row height (default 200) |
 | `--folders` | Folder headers |

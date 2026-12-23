@@ -196,6 +196,7 @@ scan_flags :: proc(s: ^Scanner, allocator := context.temp_allocator) -> []string
 	if s.no_skip do append(&flags, "--no-skip")
 	if !s.recursive do append(&flags, "--no-recursive")
 	if s.min_size > 0 do append(&flags, fmt.aprintf("--min-size=%d", s.min_size, allocator = allocator))
+	if s.skip_kinds != {} do append(&flags, strings.concatenate({"--no-ext=", format_kinds(s.skip_kinds)}, allocator))
 	return flags[:]
 }
 
@@ -205,6 +206,11 @@ parse_scan_flag :: proc(flag: string, s: ^Scanner) -> bool {
 	if strings.has_prefix(flag, "--min-size=") {
 		n, ok := parse_size(flag[len("--min-size="):])
 		if ok do s.min_size = n
+		return ok
+	}
+	if strings.has_prefix(flag, "--no-ext=") {
+		kinds, ok := parse_kinds(flag[len("--no-ext="):])
+		if ok do s.skip_kinds = kinds
 		return ok
 	}
 	switch flag {

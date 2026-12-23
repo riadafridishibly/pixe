@@ -9,11 +9,11 @@ import "core:testing"
 // Run with ./build.sh test.
 
 @(private = "file")
-names_found :: proc(args: []string, recursive := true, hidden := false, no_skip := false, min_size: i64 = 0) -> []string {
+names_found :: proc(args: []string, recursive := true, hidden := false, no_skip := false, min_size: i64 = 0, skip_kinds := Kinds{}) -> []string {
 	// The scan's threads free what scan_start allocates with their own
 	// context, which is the plain heap, not the test runner's allocator.
 	context.allocator = runtime.heap_allocator()
-	s := Scanner{hidden = hidden, no_skip = no_skip, min_size = min_size}
+	s := Scanner{hidden = hidden, no_skip = no_skip, min_size = min_size, skip_kinds = skip_kinds}
 	scan_start(&s, args, recursive)
 	scan_wait(&s)
 	out := make([dynamic]string, context.temp_allocator)
@@ -95,6 +95,48 @@ walk_skips_small_images :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(names_found({root, small}, min_size = 100), []string{"edge.jpg", "photo.jpg", "shot.jpg", "small.jpg"}))
 	// One image opens with its folder behind it; the folder is filtered.
 	testing.expect(t, slice.equal(names_found({icon}, min_size = 1000), []string{"icon.png", "photo.jpg", "shot.jpg"}))
+}
+
+// --ext and --no-ext leave kinds out of a walk before RAW+JPEG pairing, so
+// one half of a pair can show alone. Image arguments still open.
+@(test)
+walk_skips_kinds :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root := fmt.tprintf("%s/pixe-ext-test", base)
+	_ = os.remove_all(root)
+	defer os.remove_all(root)
+	testing.expect(t, os.make_directory_all(root) == nil)
+	for f in ([]string{"a.JPEG", "b.gif", "c.png", "shot.jpg", "shot.dng"}) {
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, f), []u8{}) == nil)
+	}
+	testing.expect(t, slice.equal(names_found({root}), []string{"a.JPEG", "b.gif", "c.png", "shot.jpg"}))
+	testing.expect(t, slice.equal(names_found({root}, skip_kinds = {.Gif, .Png}), []string{"a.JPEG", "shot.jpg"}))
+	testing.expect(t, slice.equal(names_found({root}, skip_kinds = {.Jpeg}), []string{"b.gif", "c.png", "shot.dng"}))
+	testing.expect(t, slice.equal(names_found({root}, skip_kinds = ~RAW_KINDS), []string{"shot.dng"}))
+	gif := fmt.tprintf("%s/b.gif", root)
+	testing.expect(t, slice.equal(names_found({root, gif}, skip_kinds = ~RAW_KINDS), []string{"b.gif", "shot.dng"}))
+	testing.expect(t, slice.equal(names_found({gif}, skip_kinds = ~RAW_KINDS), []string{"b.gif", "shot.dng"}))
+}
+
+@(test)
+parse_kinds_lists :: proc(t: ^testing.T) {
+	Case :: struct {
+		text:  string,
+		kinds: Kinds,
+		ok:    bool,
+	}
+	for c in ([]Case {
+			{"jpg", {.Jpeg}, true},
+			{"JPEG,.png", {.Jpeg, .Png}, true},
+			{"raw,gif", RAW_KINDS + {.Gif}, true},
+			{"heif", {.Heic}, true},
+			{"", {}, false},
+			{"jpg,", {.Jpeg}, true},
+			{"jpg,mp4", {}, false},
+		}) {
+		kinds, ok := parse_kinds(c.text)
+		testing.expectf(t, kinds == c.kinds && ok == c.ok, "%q: %v %v", c.text, kinds, ok)
+	}
 }
 
 // Overlapping arguments list each image once (#53).

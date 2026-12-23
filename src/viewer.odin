@@ -191,6 +191,7 @@ run_viewer :: proc(opts: Options) -> bool {
 	v.scan.hidden = opts.hidden
 	v.scan.no_skip = opts.no_skip
 	v.scan.min_size = opts.min_size
+	v.scan.skip_kinds = opts.skip_kinds
 	library.scan_start(&v.scan, opts.inputs[:], !opts.no_recursive, opts.scan_threads, opts.remotes[:])
 	defer library.scan_destroy(&v.scan)
 	defer delete(v.reselect)
@@ -506,7 +507,7 @@ rescan :: proc(v: ^Viewer) {
 	grid_forget(v)
 
 	library.scan_destroy(&v.scan)
-	v.scan = {hidden = v.opts.hidden, no_skip = v.opts.no_skip, min_size = v.opts.min_size}
+	v.scan = {hidden = v.opts.hidden, no_skip = v.opts.no_skip, min_size = v.opts.min_size, skip_kinds = v.opts.skip_kinds}
 	library.scan_start(&v.scan, v.opts.inputs[:], !v.opts.no_recursive, v.opts.scan_threads)
 	v.scanning = true
 	v.list = nil
