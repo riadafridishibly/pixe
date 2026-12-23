@@ -299,7 +299,7 @@ item_label :: proc(item: Menu_Item, folder: bool) -> (name, keys: string) {
 	case .View_Plain:
 		return "All Photos", ""
 	case .View_Months:
-		return "Month Headers", "M"
+		return "Month Headers", ""
 	case .View_Headers:
 		return "Folder Headers", "⇧F"
 	case .View_Folders:

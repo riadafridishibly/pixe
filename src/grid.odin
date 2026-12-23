@@ -550,8 +550,6 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd, alt: bool) -> bool {
 		select(v, cell_count(v) - 1 if shift else 0)
 	case .F:
 		if shift do toggle_folders(v)
-	case .M:
-		toggle_months(v)
 	case .S:
 		set_sort(v, library.Sort_Key((int(v.sort_key) + 1) % len(library.Sort_Key)))
 	case .EQUALS, .KP_PLUS:

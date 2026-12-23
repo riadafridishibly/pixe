@@ -34,7 +34,7 @@ options:
   --thumb-size=PTS  thumbnail row height (default 200)
   --folders         group thumbnails by folder, with a header for each
   --months          group thumbnails by month, with a header for each, while
-                    sorted by date (M)
+                    sorted by date
   --folder-view     browse one folder at a time, its subfolders as tiles (B)
   --sort=KEY        name, taken or modified (S); dates sort newest first, and
                     within each folder with --folders or --folder-view

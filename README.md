@@ -112,7 +112,6 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `Enter`, click | Open |
 | `+` `-` `0`, pinch | Thumbnail size |
 | `Shift`+`F` | Folder headers |
-| `m` | Month headers, with a date sort |
 | `b` | Folder view |
 | `s` | Sort by name, date taken, date modified (in each folder with folder headers or view) |
 | `Esc`, `Backspace`, `Cmd`+`↑` | Folder view: up a folder |
