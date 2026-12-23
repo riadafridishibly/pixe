@@ -119,6 +119,34 @@ heif_exif_from_file :: proc(t: ^testing.T) {
 	}
 }
 
+// A read that fails isn't the same as a file without EXIF: the header pass
+// tries it again. Reads fail here because the file is open only for writing.
+@(test)
+heif_exif_failed_read :: proc(t: ^testing.T) {
+	data := make_heif({pad = 1000})
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-heif-failed-read-test.heic", dir)
+	testing.expect(t, os.write_entire_file(path, data) == nil)
+	defer os.remove(path)
+	f, err := os.open(path, {.Write})
+	if !testing.expect(t, err == nil) do return
+	defer os.close(f)
+	// In `meta`, then at the start of the item, then inside its TIFF block.
+	for n in ([]int{16, 600, len(data) - 100}) {
+		src := Tiff_Source{data = data[:n], f = f}
+		_, _ = heif_exif(&src)
+		testing.expectf(t, src.failed, "not reported with %d bytes in memory", n)
+	}
+	// Reaching the end isn't a failure.
+	r, rerr := os.open(path)
+	if !testing.expect(t, rerr == nil) do return
+	defer os.close(r)
+	testing.expect(t, os.write_entire_file(path, data[:len(data) - 100]) == nil)
+	src := Tiff_Source{f = r}
+	_, _ = heif_exif(&src)
+	testing.expect(t, !src.failed)
+}
+
 @(test)
 heif_exif_damaged :: proc(t: ^testing.T) {
 	none :: proc(t: ^testing.T, data: []u8, loc := #caller_location) {

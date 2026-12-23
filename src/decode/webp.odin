@@ -8,8 +8,8 @@ import "core:strings"
 // WebP through libwebp. Still images decode with WebPDecode, which also
 // scales for thumbnails: no faster than a full decode, but it needs no
 // full-size buffer. Animations go through WebPAnimDecoder (libwebpdemux),
-// which composites each frame onto the canvas itself. The ICC profile comes
-// from our own walk over the RIFF chunks; EXIF isn't read.
+// which composites each frame onto the canvas itself. The ICC profile and the
+// EXIF come from our own walks over the RIFF chunks.
 
 foreign import webp {"system:webp", "system:webpdemux"}
 
@@ -111,9 +111,9 @@ webp_features :: proc(data: []u8) -> (f: Webp_Features, status: c.int) {
 	return
 }
 
-// Size from the file's first bytes; orientation is always 1. libwebp reads
-// the size of an extended file from its VP8X chunk, even when the image
-// data starts past the end of `data`.
+// Size from the file's first bytes, with orientation 1. libwebp reads the
+// size of an extended file from its VP8X chunk, even when the image data
+// starts past the end of `data`.
 @(private)
 webp_header :: proc(data: []u8) -> (hdr: Header, ok: bool) {
 	f, s := webp_features(data)
@@ -121,9 +121,31 @@ webp_header :: proc(data: []u8) -> (hdr: Header, ok: bool) {
 	return hdr, (s == VP8_STATUS_OK || s == VP8_STATUS_NOT_ENOUGH_DATA) && hdr.w > 0 && hdr.h > 0
 }
 
+// Size, orientation and date taken of the WebP in `f`, read through `buf`.
+@(private)
+webp_header_at :: proc(f: ^os.File, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
+	n, err := os.read_at(f, buf, 0)
+	if n <= 0 && err != nil && err != .EOF do return {}, false, true
+	head := buf[:max(n, 0)]
+	hdr, ok = webp_header(head)
+	if !ok do return
+	src := Tiff_Source{data = head, f = f}
+	at, size, found := webp_exif_block(&src)
+	if !found do return hdr, ok, src.failed
+	n, err = os.read_at(f, buf[:min(size, len(buf))], i64(at))
+	if err != nil && err != .EOF do return hdr, ok, true
+	tiff := buf[:max(n, 0)]
+	hdr.orientation = tiff_orientation(tiff)
+	src = {data = tiff, f = f, base = i64(at)}
+	e, _ := exif_parse(&src)
+	hdr.taken = exif_seconds(&e)
+	return hdr, ok, src.failed
+}
+
 // Opens WebP bytes, which the Image takes over (context.allocator), sized
-// as png_open_data does. An animation opens for its first frame.
-webp_open_data :: proc(data: []u8, max_px := 0, limit_px := 0, by_short := false) -> (img: Image, err: Error, detail: string) {
+// as png_open_data does. An animation opens for its first frame. With
+// `exif`, also reads the camera details.
+webp_open_data :: proc(data: []u8, max_px := 0, limit_px := 0, by_short := false, exif := false) -> (img: Image, err: Error, detail: string) {
 	if len(data) == 0 {
 		delete(data)
 		return {}, .Empty, ""
@@ -142,6 +164,11 @@ webp_open_data :: proc(data: []u8, max_px := 0, limit_px := 0, by_short := false
 	img.w, img.h = fit_size(img.src_w, img.src_h, max_px, limit_px, by_short)
 	img.alpha = f.has_alpha != 0
 	if icc := webp_icc(data); icc != nil do img.icc = slice.clone(icc)
+	if at, size, ok := webp_exif_block(&Tiff_Source{data = data}); ok {
+		tiff := data[at:min(at + size, len(data))]
+		img.orientation = tiff_orientation(tiff)
+		if exif do img.exif, img.has_exif = exif_parse(&Tiff_Source{data = tiff})
+	}
 	return img, .None, ""
 }
 
@@ -274,6 +301,37 @@ webp_icc :: proc(data: []u8) -> []u8 {
 		i += 8 + n + (n & 1) // chunks are padded to an even size
 	}
 	return nil
+}
+
+@(private)
+VP8X_EXIF :: 0x08 // the flag for an EXIF chunk
+
+// Where the TIFF block of the EXIF chunk is. The chunk comes after the image
+// data, so the walk goes over the whole file, but only when VP8X says there
+// is one.
+@(private)
+webp_exif_block :: proc(s: ^Tiff_Source) -> (at, size: int, ok: bool) {
+	vp8x: [9]u8
+	src_read(s, 12, vp8x[:]) or_return
+	if string(vp8x[:4]) != "VP8X" || vp8x[8] & VP8X_EXIF == 0 do return
+	at = 12
+	for {
+		head: [8]u8
+		src_read(s, at, head[:]) or_return
+		size = int(u32(head[4]) | u32(head[5]) << 8 | u32(head[6]) << 16 | u32(head[7]) << 24)
+		at += 8
+		if string(head[:4]) == "EXIF" do break
+		// The zeros of an unfinished download would read as empty chunks.
+		if string(head[:4]) == "\x00\x00\x00\x00" do return
+		at += size + (size & 1)
+	}
+	// Some writers keep the header a JPEG's Exif segment has.
+	prefix: [6]u8
+	if size >= 6 && src_read(s, at, prefix[:]) && string(prefix[:]) == "Exif\x00\x00" {
+		at += 6
+		size -= 6
+	}
+	return at, size, true
 }
 
 @(private = "file")

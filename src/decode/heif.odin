@@ -9,7 +9,8 @@ import "core:os"
 // TIFF stream that many bytes further on.
 
 // Reads the camera details of the HEIF in `s`, whole in memory or read from
-// its file. Returns false when it has none.
+// its file. Returns false when it has none, or with s.failed set when a read
+// failed.
 heif_exif :: proc(s: ^Tiff_Source) -> (e: Exif, ok: bool) {
 	at, size := exif_item(s) or_return
 	skip := be(s, at, 4) or_return
@@ -17,7 +18,9 @@ heif_exif :: proc(s: ^Tiff_Source) -> (e: Exif, ok: bool) {
 	if start >= end do return
 	tiff := Tiff_Source{f = s.f, base = s.base + i64(start)}
 	if start < len(s.data) do tiff.data = s.data[start:min(end, len(s.data))]
-	return exif_parse(&tiff)
+	e, ok = exif_parse(&tiff)
+	s.failed |= tiff.failed
+	return
 }
 
 // Where the Exif item's bytes are. Only an item stored in one piece at a
@@ -27,7 +30,10 @@ exif_item :: proc(s: ^Tiff_Source) -> (at, size: int, ok: bool) {
 	file_len := len(s.data)
 	if s.f != nil {
 		n, err := os.file_size(s.f)
-		if err != nil do return
+		if err != nil {
+			s.failed = true
+			return
+		}
 		file_len = int(n - s.base)
 	}
 	meta, meta_end := find_box(s, 0, file_len, "meta") or_return
