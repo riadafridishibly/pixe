@@ -138,6 +138,7 @@ destroy_conn :: proc(c: ^Conn) {
 	delete(c.host)
 	delete(c.path)
 	delete(c.control)
+	delete(c.root)
 	delete(c.err)
 	free(c)
 }

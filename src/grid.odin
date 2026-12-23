@@ -500,7 +500,7 @@ move_rows :: proc(v: ^Viewer, rows: int) {
 move_page :: proc(v: ^Viewer, dir: int) {
 	f := &v.grid.feed
 	cur := cur_cell(v)
-	select(v, feed.page(f, cur, dir, v.pts_h, feed.center_x(f, cur)))
+	select(v, feed.page(f, cur, dir, v.pts_h - BAR_HEIGHT, feed.center_x(f, cur)))
 }
 
 // Returns false to quit.

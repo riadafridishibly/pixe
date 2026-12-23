@@ -86,7 +86,7 @@ path_crumbs :: proc(v: ^Viewer, dir: string, outer := false) -> []Crumb {
 	} else if v.opts.full_path {
 		split(&out, abs)
 	} else {
-		append(&out, Crumb{label = filepath.base(root.abs)})
+		append(&out, Crumb{label = root.label})
 		split(&out, rest)
 	}
 	if len(out) == 0 do append(&out, Crumb{label = dir})

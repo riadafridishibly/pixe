@@ -27,6 +27,7 @@ Remote :: struct {
 	cancel: proc(r: ^Remote),
 
 	// Filled in by the scanner, under its mutex.
+	root:   string, // the opened folder as the list stores it, "host:/abs/path"; "" if the host never said
 	err:    string, // why the root couldn't be listed (to the end)
 	last:   Remote_Counts, // the helper's latest counts
 }
@@ -37,7 +38,7 @@ MAX_RECORD_STR :: 64 << 20
 
 // The helper's first bytes. The number changes with the record format, and
 // is part of the build hash that names the helper on the host anyway.
-REMOTE_MAGIC :: "pixe-remote 4\n"
+REMOTE_MAGIC :: "pixe-remote 5\n"
 
 Remote_Counts :: struct {
 	dirs, files, errors: int,
@@ -47,6 +48,7 @@ Remote_Counts :: struct {
 // bytes.
 @(private)
 Record :: enum u8 {
+	Root     = 'R', // the folder being walked, absolute; sent first
 	Folder   = 'F', // path, count, then per image: name, twin, size, mtime
 	Progress = 'P', // dirs, files, errors, current folder
 	End      = 'E', // dirs, files, errors; the walk is over
@@ -142,6 +144,12 @@ Record_Writer :: struct {
 	mutex: sync.Mutex,
 	w:     bufio.Writer,
 	err:   io.Error,
+}
+
+write_root :: proc(rw: ^Record_Writer, dir: string) {
+	sync.guard(&rw.mutex)
+	put_u8(rw, u8(Record.Root))
+	put_str(rw, clean_dir(dir))
 }
 
 write_folder :: proc(rw: ^Record_Writer, dir: string, names: []Found) {
@@ -263,6 +271,12 @@ read_remote :: proc(s: ^Scanner, r: ^Remote) {
 			}
 			ok := true
 			#partial switch Record(tag) {
+			case .Root:
+				dir := get_str(&br, &ok)
+				if !ok do break
+				sync.guard(&s.mutex)
+				delete(r.root)
+				r.root = strings.concatenate({r.host, ":", dir})
 			case .Folder:
 				dir := get_str(&br, &ok)
 				clear(&names)

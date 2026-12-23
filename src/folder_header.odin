@@ -28,8 +28,9 @@ HOME_CRUMB :: "~" // the home folder, drawn as an icon
 
 // A folder given on the command line, which section paths start from.
 Root :: struct {
-	dir: string, // as the scanner stores it
-	abs: string,
+	dir:   string, // as the scanner stores it
+	abs:   string, // the same as dir for a remote folder
+	label: string, // its own name, after "host:" for a remote folder
 }
 
 roots_init :: proc(v: ^Viewer) {
@@ -42,16 +43,33 @@ roots_init :: proc(v: ^Viewer) {
 		dir := arg
 		if !os.is_directory(arg) do dir, _ = filepath.split(arg)
 		dir = library.clean_dir(dir)
+		if has_root(v, dir) do continue // many files of one folder
 		abs, err := os.get_absolute_path(dir, context.temp_allocator)
 		if err != nil do abs = dir
-		append(&g.roots, Root{strings.clone(dir), strings.clone(abs)})
+		append(&g.roots, Root{strings.clone(dir), strings.clone(abs), strings.clone(filepath.base(abs))})
 	}
+}
+
+// Adds the remote folders, whose paths the hosts have sent by the end of the scan.
+roots_add_remotes :: proc(v: ^Viewer) {
+	for r in v.opts.remotes {
+		if r.root == "" || has_root(v, r.root) do continue
+		label := strings.concatenate({r.host, ":", filepath.base(r.root[len(r.host) + 1:])})
+		append(&v.grid.roots, Root{strings.clone(r.root), strings.clone(r.root), label})
+	}
+}
+
+@(private = "file")
+has_root :: proc(v: ^Viewer, dir: string) -> bool {
+	for r in v.grid.roots do if r.dir == dir do return true
+	return false
 }
 
 roots_destroy :: proc(v: ^Viewer) {
 	for r in v.grid.roots {
 		delete(r.dir)
 		delete(r.abs)
+		delete(r.label)
 	}
 	delete(v.grid.roots)
 	delete(v.grid.home)

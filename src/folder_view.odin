@@ -133,9 +133,8 @@ browse_top :: proc(v: ^Viewer) -> string {
 @(private = "file")
 root_label :: proc(v: ^Viewer, r: int) -> string {
 	g := &v.grid
-	abs := g.roots[r].abs
-	if g.home != "" && abs == g.home do return HOME_CRUMB
-	return filepath.base(abs)
+	if g.home != "" && g.roots[r].abs == g.home do return HOME_CRUMB
+	return g.roots[r].label
 }
 
 // Shows `level`. The selection stays on the photo at v.cur if it is in the
