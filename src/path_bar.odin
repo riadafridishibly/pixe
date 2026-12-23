@@ -207,11 +207,13 @@ layout_paths :: proc(v: ^Viewer) {
 	scale := v.pix_w / v.pts_w
 	ui.layer_begin(&p.layer, v.pts_w, v.pts_h, scale, p.pointer, false)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingGrow({})}}}) {
-		if grid_view(v) == .Headers && v.list != nil {
+		if view := grid_view(v); has_headers(view) && v.list != nil {
 			f := &g.feed
 			for bi := feed.block_at(f, g.scroll); bi < len(f.blocks) && f.blocks[bi].y <= g.scroll + v.pts_h; bi += 1 {
 				b := f.blocks[bi]
-				if b.kind == .Header do layout_header(v, b.index, b.y - g.scroll)
+				if b.kind != .Header do continue
+				if view == .Months do layout_month_header(v, b.index, b.y - g.scroll)
+				else do layout_header(v, b.index, b.y - g.scroll)
 			}
 		}
 		if v.list != nil do layout_bar(v)

@@ -20,7 +20,7 @@ A fast, GPU-accelerated image viewer, written in [Odin](https://odin-lang.org).
 
 - Opens instantly; the grid fills while folders are scanned recursively
 - Justified thumbnail grid with momentum scrolling and pinch to resize
-- Folder headers, or a folder-at-a-time view
+- Folder headers, month headers (sorted by date), or a folder-at-a-time view
 - A bar over the grid with the folder, photo count, sort and view; click the sort or view to change it
 - Swipe between images with momentum; pinch, zoom, pan, rotate
 - Animated GIF and WebP, also on hover in the grid
@@ -86,6 +86,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `-j N` | Scan threads (default: cores, max 16) |
 | `--thumb-size=PTS` | Row height (default 200) |
 | `--folders` | Folder headers |
+| `--months` | Month headers, with a date sort |
 | `--folder-view` | Start in folder view |
 | `--sort=KEY` | `name` (default), `taken` or `modified`; dates sort newest first |
 | `--full-path` | Show paths from the root |
@@ -111,6 +112,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `Enter`, click | Open |
 | `+` `-` `0`, pinch | Thumbnail size |
 | `Shift`+`F` | Folder headers |
+| `m` | Month headers, with a date sort |
 | `b` | Folder view |
 | `s` | Sort by name, date taken, date modified (in each folder with folder headers or view) |
 | `Esc`, `Backspace`, `Cmd`+`↑` | Folder view: up a folder |

@@ -114,21 +114,30 @@ header_rule :: proc(v: ^Viewer, si: int, y0: f32) {
 layout_header :: proc(v: ^Viewer, si: int, y: f32) {
 	s := v.grid.feed.sections[si]
 	if v.list == nil || s.count == 0 do return
-	count := photo_count(s.count)
-	avail := v.pts_w - 2 * GRID_PADDING - path_width(v, count, HEADER_COUNT, .Regular) - 24
+	avail := v.pts_w - 2 * GRID_PADDING - path_width(v, photo_count(s.count), HEADER_COUNT, .Regular) - 24
 	// Segments line up with the thumbnails' left edge.
-	if clay.UI()({
+	if clay.UI()(header_box(v, y, GRID_PADDING - PATH_PAD)) {
+		layout_path(v, fmt.tprintf("header%d", si), path_crumbs(v, section_dir(v, s)), HEADER_TEXT, avail, HEADER_ROW, live_last = true)
+		header_count(s.count)
+	}
+}
+
+// The box of a section header, its top y points from the top of the view.
+header_box :: proc(v: ^Viewer, y: f32, left: u16) -> clay.ElementDeclaration {
+	return {
 		floating = {attachTo = .Root, offset = {0, y}, zIndex = 1},
 		layout = {
 			sizing = {clay.SizingFixed(v.pts_w), clay.SizingFixed(HEADER_HEIGHT)},
-			padding = {left = GRID_PADDING - PATH_PAD, right = GRID_PADDING, bottom = 2},
+			padding = {left = left, right = GRID_PADDING, bottom = 2},
 			childAlignment = {y = .Bottom},
 		},
-	}) {
-		layout_path(v, fmt.tprintf("header%d", si), path_crumbs(v, section_dir(v, s)), HEADER_TEXT, avail, HEADER_ROW, live_last = true)
-		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
-		if clay.UI()({layout = {sizing = {height = clay.SizingFixed(HEADER_ROW)}, childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(count, path_text(HEADER_COUNT, ui.DIM, .Regular))
-		}
+	}
+}
+
+// The photo count at the right end of a section header.
+header_count :: proc(n: int) {
+	if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
+	if clay.UI()({layout = {sizing = {height = clay.SizingFixed(HEADER_ROW)}, childAlignment = {y = .Center}}}) {
+		clay.TextDynamic(photo_count(n), path_text(HEADER_COUNT, ui.DIM, .Regular))
 	}
 }

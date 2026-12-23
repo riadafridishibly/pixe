@@ -7,11 +7,11 @@ import "feed"
 import "ui"
 
 // The bar over the top of the grid. On the left, where the view is: the
-// opened folder, the folder shown in the folder view, or with folder headers
-// on, the folder whose photos are at the top of the view, once its own header
-// has scrolled under the bar. On the right, how many photos that holds, how
-// the photos are sorted and which view is on; the last two open a menu to
-// change them (context_menu.odin).
+// opened folder, the folder shown in the folder view, or with folder or month
+// headers on, the folder or month whose photos are at the top of the view, once
+// its own header has scrolled under the bar. On the right, how many photos
+// that holds, how the photos are sorted and which view is on; the last two
+// open a menu to change them (context_menu.odin).
 //
 // Sizes are points.
 
@@ -25,18 +25,35 @@ BAR_HOVER :: clay.Color{0.13, 0.13, 0.13, 0.94} // where a click scrolls to the 
 
 Grid_View :: enum u8 {
 	Plain, // all photos as one list
+	Months, // a section per month, only with a date sort
 	Headers, // a section per folder
 	Folders, // the folder view
 }
 
 grid_view :: proc(v: ^Viewer) -> Grid_View {
 	if browsing(v) do return .Folders
-	return .Headers if v.grid.folders else .Plain
+	if v.grid.folders do return .Headers
+	return .Months if by_month(v) else .Plain
+}
+
+// Whether the view's sections have headers.
+has_headers :: proc(view: Grid_View) -> bool {
+	return view == .Headers || view == .Months
 }
 
 set_view :: proc(v: ^Viewer, want: Grid_View) {
 	if browsing(v) != (want == .Folders) do toggle_browse(v)
-	if want != .Folders && v.grid.folders != (want == .Headers) do toggle_folders(v)
+	if want != .Folders do set_sections(v, folders = want == .Headers, months = want == .Months)
+}
+
+// Folder headers, month headers or neither.
+set_sections :: proc(v: ^Viewer, folders, months: bool) {
+	g := &v.grid
+	if g.folders == folders && g.months == months do return
+	g.folders, g.months = folders, months
+	if apply_sort(v) do g.browse.fresh = true
+	grid_relayout(v)
+	scroll_to_selection(v, animate = false)
 }
 
 // The section the bar names, or -1: the last one whose header is under the
@@ -44,7 +61,7 @@ set_view :: proc(v: ^Viewer, want: Grid_View) {
 bar_section :: proc(v: ^Viewer) -> int {
 	g := &v.grid
 	f := &g.feed
-	if grid_view(v) != .Headers || len(f.blocks) == 0 || v.list == nil do return -1
+	if !has_headers(grid_view(v)) || len(f.blocks) == 0 || v.list == nil do return -1
 	y := g.scroll + BAR_HEIGHT
 	b := f.blocks[min(feed.block_at(f, y), len(f.blocks) - 1)]
 	si := b.index if b.kind == .Header else f.rows[b.index].section
@@ -98,6 +115,8 @@ view_icon :: proc(v: ^Viewer) -> ui.Icon {
 	switch grid_view(v) {
 	case .Plain:
 		return .Layout_Grid
+	case .Months:
+		return .Calendar
 	case .Headers:
 		return .Layout_List
 	case .Folders:
@@ -112,6 +131,7 @@ layout_bar :: proc(v: ^Viewer) {
 	b := &g.browse
 
 	crumbs: []Crumb
+	month := -1 // shown instead of a path
 	count: string
 	has_up := false
 	si := bar_section(v)
@@ -123,6 +143,9 @@ layout_bar :: proc(v: ^Viewer) {
 		if n := len(b.folders); n > 0 do append(&parts, fmt.tprintf("%s folder%s", thousands(n), "" if n == 1 else "s"))
 		if b.count > 0 do append(&parts, photo_count(b.count))
 		count = strings.join(parts[:], "  ·  ", context.temp_allocator)
+	case si >= 0 && grid_view(v) == .Months:
+		month = si
+		count = photo_count(g.month_list[si].count)
 	case si >= 0:
 		s := g.feed.sections[si]
 		crumbs = path_crumbs(v, section_dir(v, s))
@@ -141,7 +164,7 @@ layout_bar :: proc(v: ^Viewer) {
 	else do count = ""
 
 	// Without the up button, segments line up with the thumbnails' left edge.
-	left := GRID_PADDING if has_up else GRID_PADDING - PATH_PAD
+	left := GRID_PADDING if has_up || month >= 0 else GRID_PADDING - PATH_PAD
 	if clay.UI()({
 		floating = {attachTo = .Root, zIndex = 3},
 		layout = {
@@ -156,7 +179,8 @@ layout_bar :: proc(v: ^Viewer) {
 		if has_up {
 			if clay.UI()(bar_button(v, "up", .Up, BAR_BUTTON / 2)) do path_icon(.Chevron_Left, 18, ui.FG)
 		}
-		layout_path(v, "bar", crumbs, BAR_TEXT, avail, BAR_BUTTON, live_last = !browsing(v))
+		if month >= 0 do month_text(v, g.month_list[month], BAR_TEXT, BAR_BUTTON)
+		else do layout_path(v, "bar", crumbs, BAR_TEXT, avail, BAR_BUTTON, live_last = !browsing(v))
 		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
 		if count != "" {
 			if clay.UI()({layout = {padding = {right = BUTTON_PAD - GAP}}}) {
