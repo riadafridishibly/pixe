@@ -258,6 +258,7 @@ browse_show :: proc(v: ^Viewer, level: string) {
 	if !b.on {
 		b.on = true
 		b.built = false
+		apply_sort(v)
 	}
 	if b.built && level == b.level do return
 	browse_build(v, level, b.level if b.built else "")
@@ -284,6 +285,7 @@ browse_open :: proc(v: ^Viewer, tile: int) {
 toggle_browse :: proc(v: ^Viewer) {
 	b := &v.grid.browse
 	b.on = !b.on
+	apply_sort(v)
 	if b.on && v.list != nil && v.n > 0 {
 		browse_build(v, v.list.dirs[v.list.entries[id_at(v, v.cur)].dir])
 	} else {

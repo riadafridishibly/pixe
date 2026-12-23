@@ -99,8 +99,9 @@ src_read :: proc(s: ^Tiff_Source, at: int, dst: []u8) -> bool {
 	return n == len(dst)
 }
 
-// The date taken in seconds since 1970: in UTC when the offset was recorded,
-// else the camera's local time read as UTC. 0 when there is none.
+// The date taken in seconds since 1970, as the camera's clock showed it: its
+// local time read as UTC, whether or not it recorded its offset, so photos go
+// under the day they were taken on. 0 when there is none.
 exif_seconds :: proc(e: ^Exif) -> i64 {
 	s := exif_text(&e.taken) // "YYYY:MM:DD HH:MM:SS"
 	if len(s) < 19 do return 0
@@ -110,13 +111,7 @@ exif_seconds :: proc(e: ^Exif) -> i64 {
 	}
 	t, ok := time.components_to_time(num(s[0:4]), num(s[5:7]), num(s[8:10]), num(s[11:13]), num(s[14:16]), num(s[17:19]))
 	if !ok do return 0
-	secs := time.to_unix_seconds(t)
-	o := exif_text(&e.offset) // "+06:00"
-	if len(o) == 6 && (o[0] == '+' || o[0] == '-') {
-		h, m := num(o[1:3]), num(o[4:6])
-		if h >= 0 && m >= 0 do secs -= (1 if o[0] == '+' else -1) * i64(h * 3600 + m * 60)
-	}
-	return secs
+	return time.to_unix_seconds(t)
 }
 
 @(private = "file")

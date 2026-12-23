@@ -273,10 +273,10 @@ schema_1_gets_dates :: proc(t: ^testing.T) {
 	close(c)
 }
 
-// A schema 2 cache keeps its dates, but reads again the files it had none
-// for, which include every HEIC.
+// A schema 2 cache reads every date again: some were in UTC, and HEICs had
+// none.
 @(test)
-schema_2_rereads_missing_dates :: proc(t: ^testing.T) {
+schema_2_rereads_dates :: proc(t: ^testing.T) {
 	dir := temp_cache_dir("schema2")
 	defer os.remove_all(dir)
 
@@ -298,10 +298,44 @@ schema_2_rereads_missing_dates :: proc(t: ^testing.T) {
 	c = open(test_options(dir))
 	if !testing.expect(t, c != nil) do return
 	load(c, &l)
-	testing.expect_value(t, c.taken[0], 1736623695)
+	testing.expect_value(t, c.known[0], true)
+	testing.expect_value(t, c.taken[0], NOT_READ)
 	testing.expect_value(t, c.known[1], true)
 	testing.expect_value(t, c.taken[1], NOT_READ)
 	_, _, ok := thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	close(c)
+}
+
+// A schema 4 cache may hold dates in UTC, so those are read again. Files
+// known to have none aren't, and thumbnails stay.
+@(test)
+schema_4_rereads_dates :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("schema4")
+	defer os.remove_all(dir)
+
+	l: library.List
+	make_list(&l, 3)
+	defer library.list_destroy(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect(t, thumb_store(c, 0, {640, 480, 1}, {1, 2, 3}))
+	put_meta(c, 0, {640, 480, 1}, 1736623695)
+	put_meta(c, 1, {640, 480, 1}, 0)
+	close(c)
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	testing.expect(t, exec(c.db, "PRAGMA user_version = 4;"))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.known[0], true)
+	testing.expect_value(t, c.taken[0], NOT_READ)
+	testing.expect_value(t, c.taken[1], 0)
+	_, _, ok := thumb_lookup(c, 0, context.temp_allocator)
 	testing.expect(t, ok)
 	close(c)
 }

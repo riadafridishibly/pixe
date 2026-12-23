@@ -153,7 +153,7 @@ target :: proc(v: ^Viewer) -> (id: int, at_rest: bool) {
 		g := &v.grid
 		// Folder tiles show a cover; they don't play.
 		if v.scanning || g.hover < 0 || g.hover >= cell_count(v) || cell_pos(v, g.hover) < 0 do return -1, false
-		return cell_id(v, g.hover), !(g.animating || g.coasting || g.tracking)
+		return cell_id(v, g.hover), !grid_moving(v)
 	}
 	return -1, false
 }

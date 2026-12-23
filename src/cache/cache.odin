@@ -35,7 +35,7 @@ import "core:thread"
 import "core:time"
 import "../library"
 
-SCHEMA_VERSION :: 4
+SCHEMA_VERSION :: 5
 NOT_READ :: min(i64) // in Cache.taken: the header pass hasn't read the date yet
 PRUNE_GRACE :: 24 * 60 * 60 // seconds a folder must be unused before it can be dropped
 TOUCH_INTERVAL :: 60 * 60 // seconds between marking this launch's folders as used
@@ -169,17 +169,20 @@ setup :: proc(db: Db, dir: string) -> bool {
 	}
 	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
 	// Keeps the thumbnails; the header pass reads the dates of these rows
-	// again: all of them from schema 1, which had none, and those without a
-	// date from schemas 2 and 3, which didn't read a HEIC's (2) or a WebP's.
-	// By date rather than by name, as a HEIC may be called .jpg. WebPs were
-	// also stored without their orientation, which a header read doesn't
-	// correct, so an mtime no file has makes their rows out of date. If any
-	// of that fails, the cache starts over like any other version.
-	if version >= 1 && version <= 3 {
-		upgrade := "ALTER TABLE images ADD COLUMN taken INTEGER" if version == 1 else "UPDATE images SET taken = NULL WHERE taken = 0"
-		if exec(db, fmt.ctprintf("%s; UPDATE images SET mtime = -1 WHERE name LIKE '%%.webp'; PRAGMA user_version = %d;", upgrade, SCHEMA_VERSION)) {
-			return exec(db, "COMMIT")
-		}
+	// again. Up to schema 4, dates were in UTC where the camera recorded its
+	// offset. Before that, all rows are read again: schema 1 had no dates, and
+	// 2 and 3 didn't read a HEIC's (2) or a WebP's. WebPs were also stored
+	// without their orientation, which a header read doesn't correct, so an
+	// mtime no file has makes their rows out of date. If any of that fails,
+	// the cache starts over like any other version.
+	upgrade := ""
+	switch version {
+	case 1: upgrade = "ALTER TABLE images ADD COLUMN taken INTEGER; UPDATE images SET mtime = -1 WHERE name LIKE '%.webp'"
+	case 2, 3: upgrade = "UPDATE images SET taken = NULL; UPDATE images SET mtime = -1 WHERE name LIKE '%.webp'"
+	case 4: upgrade = "UPDATE images SET taken = NULL WHERE taken != 0"
+	}
+	if upgrade != "" && exec(db, fmt.ctprintf("%s; PRAGMA user_version = %d;", upgrade, SCHEMA_VERSION)) {
+		return exec(db, "COMMIT")
 	}
 	// New, or made by another version: start over.
 	if version != 0 {
@@ -217,7 +220,8 @@ setup :: proc(db: Db, dir: string) -> bool {
 
 // Matches the rows for every folder in `list` against its entries and starts
 // the writer. Call after the scan, and again after unload(). The writer
-// reads `list` until close() or unload(), so it must outlive them.
+// reads `list` until close() or unload(), so it must outlive them. `list`
+// must be in list_sort's order, before any list_arrange.
 load :: proc(c: ^Cache, list: ^library.List) {
 	t0 := time.tick_now()
 	c.list = list

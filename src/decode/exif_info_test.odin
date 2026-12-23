@@ -173,15 +173,13 @@ exif_rejects_garbage :: proc(t: ^testing.T) {
 }
 
 @(test)
-exif_seconds_with_and_without_offset :: proc(t: ^testing.T) {
+exif_seconds_is_local_time :: proc(t: ^testing.T) {
 	e: Exif
 	text :: proc(t: ^Exif_Text, s: string) {t.len = u8(copy(t.buf[:], s))}
 	text(&e.taken, "2025:01:11 19:28:15")
-	testing.expect_value(t, exif_seconds(&e), 1736623695) // local time read as UTC
+	testing.expect_value(t, exif_seconds(&e), 1736623695)
 	text(&e.offset, "+06:00")
-	testing.expect_value(t, exif_seconds(&e), 1736623695 - 6 * 3600)
-	text(&e.offset, "-03:30")
-	testing.expect_value(t, exif_seconds(&e), 1736623695 + 3 * 3600 + 30 * 60)
+	testing.expect_value(t, exif_seconds(&e), 1736623695)
 	for bad in ([]string{"", "0000:00:00 00:00:00", "    :  :     :  :  ", "2025:13:01 00:00:00"}) {
 		text(&e.taken, bad)
 		testing.expect_value(t, exif_seconds(&e), 0)

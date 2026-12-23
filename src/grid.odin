@@ -167,11 +167,14 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 // layout, so results away from the view are held and applied together every
 // HEADER_BATCH, while ones near the view go in at once. A decode's aspect is
 // never overwritten.
+//
+// The dates go in with them. Once the pass is over, the date sort is done
+// again if there were new ones; with a photo open, on the way back to the
+// grid, so its neighbours don't change.
 apply_headers :: proc(v: ^Viewer) {
 	g := &v.grid
-	headers_drain(&v.headers, &g.headers)
-	if len(g.headers) == 0 do return
-	now := v.mode != .Grid || time.tick_since(g.headers_at) >= HEADER_BATCH
+	finished := headers_drain(&v.headers, &g.headers)
+	now := finished || v.mode != .Grid || time.tick_since(g.headers_at) >= HEADER_BATCH
 	if !now {
 		// The wanted thumbnail range, widened by its own size.
 		span := g.hi - g.lo + 1
@@ -183,10 +186,18 @@ apply_headers :: proc(v: ^Viewer) {
 			}
 		}
 	}
-	if !now do return
-	for r in g.headers do if known_aspect(v, r.id) == 0 do set_aspect(v, r.id, r.aspect)
-	clear(&g.headers)
-	g.headers_at = time.tick_now()
+	if now && len(g.headers) > 0 {
+		for r in g.headers {
+			if known_aspect(v, r.id) == 0 do set_aspect(v, r.id, r.aspect)
+			if r.taken != 0 {
+				v.dates[r.id] = r.taken
+				v.new_dates = true
+			}
+		}
+		clear(&g.headers)
+		g.headers_at = time.tick_now()
+	}
+	if finished && v.new_dates && v.sort_key == .Taken do v.resort = true
 }
 
 known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
@@ -210,6 +221,12 @@ enter_grid :: proc(v: ^Viewer) {
 	g := &v.grid
 	g.dirty = true
 	g.has_desired = false
+	// Dates read while the photo was open. Not resort(), which may select
+	// another photo at the top of the grid.
+	if v.resort {
+		v.resort = false
+		if apply_sort(v) do g.browse.fresh = true
+	}
 	browse_follow(v)
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)
@@ -258,7 +275,8 @@ grid_relayout :: proc(v: ^Viewer) {
 	g.dirty = false
 	n := cell_count(v)
 	// Cells mean something else after the folder view changes folder or is
-	// turned on or off; the new layout starts at the top.
+	// turned on or off, or the list is sorted again; the new layout starts at
+	// the top.
 	fresh := g.browse.fresh
 	g.browse.fresh = false
 	// Otherwise cells don't move between layouts except when the scan
@@ -313,6 +331,11 @@ grid_relayout :: proc(v: ^Viewer) {
 	clamp_scroll(v)
 	g.refresh = true
 	v.dirty = true
+}
+
+// Whether the grid is scrolling, or held by fingers on the trackpad.
+grid_moving :: proc(v: ^Viewer) -> bool {
+	return v.grid.animating || v.grid.coasting || v.grid.tracking
 }
 
 max_scroll :: proc(v: ^Viewer) -> f32 {
@@ -438,6 +461,7 @@ set_row_height :: proc(v: ^Viewer, want: f32) {
 toggle_folders :: proc(v: ^Viewer) {
 	if browsing(v) do return
 	v.grid.folders = !v.grid.folders
+	if apply_sort(v) do v.grid.browse.fresh = true
 	grid_relayout(v)
 	scroll_to_selection(v, animate = false)
 }
@@ -523,6 +547,8 @@ grid_key :: proc(v: ^Viewer, key: SDL.Scancode, shift, cmd, alt: bool) -> bool {
 		select(v, cell_count(v) - 1 if shift else 0)
 	case .F:
 		if shift do toggle_folders(v)
+	case .S:
+		set_sort(v, library.Sort_Key((int(v.sort_key) + 1) % len(library.Sort_Key)))
 	case .EQUALS, .KP_PLUS:
 		set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)
 	case .MINUS, .KP_MINUS:
@@ -618,7 +644,7 @@ refresh_thumbs :: proc(v: ^Viewer) {
 	g.refresh = false
 	margin := v.pts_h * THUMB_MARGIN
 	vis_lo, vis_end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
-	if vis_end > vis_lo do headers_set_center(&v.headers, cell_center_pos(v, vis_lo))
+	if vis_end > vis_lo do headers_set_center(&v.headers, id_at(v, cell_center_pos(v, vis_lo)))
 	lo, end := feed.positions_in(&g.feed, g.scroll - margin, g.scroll + v.pts_h + margin)
 	hi := end - 1
 	if lo != g.lo || hi != g.hi {

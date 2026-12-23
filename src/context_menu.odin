@@ -348,17 +348,11 @@ remove_photo :: proc(v: ^Viewer, p: int) {
 	cell := cell_of_pos(v, p)
 	selected := selected_pos(v) == p
 	if v.player != nil && v.player.id == id do gif_player_stop(v)
-	// The header pass reads positions on its own threads: it stops, and
-	// starts again if it wasn't done. Its results are by id, so still good.
-	unfinished := headers_stop(&v.headers, &g.headers)
-	v.headers = {}
-
 	library.list_remove(v.list, p)
 	v.n -= 1
 	if v.cur > p || v.cur == v.n do v.cur = max(0, v.cur - 1)
 	forget_thumb(v, id)
 	forget_slot(v, id)
-	if v.n > 1 && unfinished do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
 
 	// Cells after it show other photos now.
 	reset_thumb_range(v)
