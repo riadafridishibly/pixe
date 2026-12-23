@@ -15,7 +15,8 @@ import SDL "vendor:sdl3"
 // or folder tile under the pointer, which it selects; in image mode for the
 // image shown. Up/Down and Enter pick an item, a click runs one, Esc or a
 // click outside closes it. While open it takes all keyboard, pointer and
-// scroll input, like the palette.
+// scroll input, like the palette. The same menu drops from the sort and view
+// buttons of the bar over the grid, with the choice in effect checked.
 //
 // Move to Trash and Delete Permanently ask first (trash_dialog.odin), and
 // work on photos on other machines too. Then the photo leaves the list in
@@ -30,6 +31,7 @@ MENU_ROW_H :: 28
 MENU_SEP_H :: 9
 MENU_TEXT :: 14
 MENU_KEYS_TEXT :: 13
+MENU_CHECK_W :: 22 // left of the names in the bar's menus
 MENU_SEL :: clay.Color{1, 1, 1, 0.1}
 
 Menu_Item :: enum u8 {
@@ -39,12 +41,18 @@ Menu_Item :: enum u8 {
 	Copy_Path,
 	Trash,
 	Delete,
+	Sort_Name,
+	Sort_Taken,
+	Sort_Modified,
+	View_Plain,
+	View_Headers,
+	View_Folders,
 }
 
 Menu :: struct {
 	layer:   ui.Layer,
 	open:    bool,
-	cell:    int, // the cell it is for; -1 for the image shown in image mode
+	cell:    int, // the cell it is for; -1 for the image shown in image mode, or the bar's menus
 	items:   [len(Menu_Item)]Menu_Item,
 	count:   int, // of items
 	at:      [2]f32, // top left
@@ -68,7 +76,7 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 	if v.scanning || v.n == 0 do return
 	c, pos := -1, v.cur
 	if v.mode == .Grid {
-		if g.paths.hover != 0 || (browsing(v) && y < BAR_HEIGHT) || on_pinned(v, y) do return
+		if g.paths.hover != 0 || y < BAR_HEIGHT do return
 		if g.dirty do grid_relayout(v)
 		c = feed.hit(&g.feed, x, y + g.scroll)
 		if c < 0 do return
@@ -79,10 +87,7 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 	}
 
 	m.count = 0
-	add :: proc(m: ^Menu, item: Menu_Item) {
-		m.items[m.count] = item
-		m.count += 1
-	}
+	add :: menu_add
 	if v.mode == .Grid do add(m, .Open)
 	remote := pos >= 0 && library.is_remote(v.list, id_at(v, pos))
 	if !remote do add(m, .Reveal)
@@ -96,8 +101,34 @@ menu_open :: proc(v: ^Viewer, x, y: f32) {
 	m.at = {x, y}
 	if x + w > v.pts_w do m.at.x = max(0, x - w)
 	if y + h > v.pts_h do m.at.y = max(0, y - h)
-	m.open, m.cell, m.sel, m.pointer = true, c, -1, {x, y}
-	g.coasting = false // it would carry the tile away from the menu
+	m.pointer = {x, y}
+	menu_show(v, c)
+}
+
+// Opens the bar's sort or view menu under its button, whose right edge is at
+// `right`.
+menu_drop :: proc(v: ^Viewer, kind: Path_Hit_Kind, right: f32) {
+	m := &v.menu
+	if v.scanning || v.n == 0 do return
+	m.count = 0
+	if kind == .Sort do for item in Menu_Item.Sort_Name ..= Menu_Item.Sort_Modified do menu_add(m, item)
+	else do for item in Menu_Item.View_Plain ..= Menu_Item.View_Folders do menu_add(m, item)
+	m.at = {max(0, right - MENU_W), BAR_HEIGHT - 4}
+	m.pointer = v.grid.paths.pointer
+	menu_show(v, -1)
+}
+
+@(private = "file")
+menu_add :: proc(m: ^Menu, item: Menu_Item) {
+	m.items[m.count] = item
+	m.count += 1
+}
+
+@(private = "file")
+menu_show :: proc(v: ^Viewer, cell: int) {
+	m := &v.menu
+	m.open, m.cell, m.sel = true, cell, -1
+	v.grid.coasting = false // it would carry the tile away from the menu
 	// macOS sends right clicks to a window in the background without
 	// bringing it forward, for example after Reveal in Finder. The menu is
 	// part of the window, so it comes forward now: in the background it gets
@@ -186,6 +217,18 @@ menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 		}
 	case .Trash, .Delete:
 		if v.trash.job == nil do trash_ask(v, v.cur if c < 0 else cell_pos(v, c), item == .Delete)
+	case .Sort_Name:
+		set_sort(v, .Name)
+	case .Sort_Taken:
+		set_sort(v, .Taken)
+	case .Sort_Modified:
+		set_sort(v, .Modified)
+	case .View_Plain:
+		set_view(v, .Plain)
+	case .View_Headers:
+		set_view(v, .Headers)
+	case .View_Folders:
+		set_view(v, .Folders)
 	}
 }
 
@@ -241,8 +284,40 @@ item_label :: proc(item: Menu_Item, folder: bool) -> (name, keys: string) {
 		return "Move to Trash…", "⌘⌫"
 	case .Delete:
 		return "Delete Permanently…", "⌥⌘⌫"
+	case .Sort_Name:
+		return "Name", ""
+	case .Sort_Taken:
+		return "Date Taken", ""
+	case .Sort_Modified:
+		return "Date Modified", ""
+	case .View_Plain:
+		return "All Photos", ""
+	case .View_Headers:
+		return "Folder Headers", "⇧F"
+	case .View_Folders:
+		return "Folder View", "B"
 	}
 	return "", ""
+}
+
+// Whether an item of the bar's menus is the choice in effect.
+@(private = "file")
+is_checked :: proc(v: ^Viewer, item: Menu_Item) -> bool {
+	#partial switch item {
+	case .Sort_Name:
+		return v.sort_key == .Name
+	case .Sort_Taken:
+		return v.sort_key == .Taken
+	case .Sort_Modified:
+		return v.sort_key == .Modified
+	case .View_Plain:
+		return grid_view(v) == .Plain
+	case .View_Headers:
+		return grid_view(v) == .Headers
+	case .View_Folders:
+		return grid_view(v) == .Folders
+	}
+	return false
 }
 
 // Lays out the menu and queues its drawing. Call after the grid's own
@@ -287,6 +362,11 @@ layout_menu :: proc(v: ^Viewer) {
 					backgroundColor = MENU_SEL if i == m.sel else {},
 					cornerRadius = clay.CornerRadiusAll(5),
 				}) {
+					if item >= .Sort_Name {
+						if clay.UI()({layout = {sizing = {width = clay.SizingFixed(MENU_CHECK_W)}}}) {
+							if is_checked(v, item) do path_icon(.Check, MENU_TEXT, ui.FG)
+						}
+					}
 					clay.TextDynamic(name, path_text(MENU_TEXT, ui.FG))
 					if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
 					if keys != "" do clay.TextDynamic(keys, path_text(MENU_KEYS_TEXT, ui.DIM))

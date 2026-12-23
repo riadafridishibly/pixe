@@ -101,10 +101,11 @@ Grid :: struct {
 	home:        string, // absolute; "" if unknown
 	home_name:   string, // its own name, shown after its icon
 	browse:      Browse, // the folder view
-	paths:       Path_UI, // folder paths over the grid: the folder view's bar and the section headers
+	paths:       Path_UI, // the bar over the grid and the paths in the section headers
 	pointer_in:  bool, // the pointer is in the window; where it is is paths.pointer
 	hover:       int, // the cell under the pointer, -1 for none
-	pin_hover:   bool, // the pointer is on the pinned header, off its path
+	bar_hover:   bool, // the pointer is on the bar, where a click scrolls to the top of the section
+	reading:     int, // percent of the dates read, for the bar; -1 when it doesn't show
 }
 
 grid_init :: proc(v: ^Viewer) {
@@ -264,7 +265,7 @@ grid_params :: proc(v: ^Viewer) -> feed.Params {
 		padding = GRID_PADDING,
 		header_height = HEADER_HEIGHT if v.grid.folders && !browsing(v) else 0,
 		section_gap = SECTION_GAP if !browsing(v) else TILE_GAP,
-		top = BAR_HEIGHT if browsing(v) else 0,
+		top = BAR_HEIGHT,
 	}
 }
 
@@ -356,10 +357,9 @@ scroll_to_selection :: proc(v: ^Viewer, animate := true) {
 	r := feed.cell(f, cur)
 	top, bottom := r.y - GRID_GAP, r.y + r.h + GRID_GAP
 	// Show the section's header along with its first row, and the padding
-	// above the first row of all. Other rows stay clear of the pinned header
-	// or the folder view's bar.
-	if browsing(v) do top -= BAR_HEIGHT
-	else if g.folders do top -= HEADER_HEIGHT if feed.in_first_row(f, cur) else PINNED_HEIGHT
+	// above the first row of all. All rows stay clear of the bar.
+	top -= BAR_HEIGHT
+	if grid_view(v) == .Headers && feed.in_first_row(f, cur) do top -= HEADER_HEIGHT
 	if f.row_of[cur] == 0 do top = 0
 	g.coasting = false
 	from := g.target if g.animating else g.scroll
@@ -381,6 +381,7 @@ scroll_to_selection :: proc(v: ^Viewer, animate := true) {
 grid_step :: proc(v: ^Viewer, dt: f32) {
 	g := &v.grid
 	if g.dirty do grid_relayout(v)
+	bar_step(v)
 	if g.animating {
 		x := g.scroll - g.target
 		anim.spring_step(&x, &g.vel, dt)
@@ -570,7 +571,7 @@ grid_open :: proc(v: ^Viewer, c: int) {
 // handled. x, y in points from the window's top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
 	if clicks % 2 == 0 do return
-	if path_click(v, x, y) || (browsing(v) && y < BAR_HEIGHT) || click_pinned(v, y) do return
+	if path_click(v, x, y) || bar_click(v, y) do return
 	g := &v.grid
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
@@ -590,20 +591,20 @@ grid_leave :: proc(v: ^Viewer) {
 	grid_hover(v)
 }
 
-// Follows the pointer to the tile or pinned header a click would go to.
-// Path segments keep their own hover. Also run each frame, as the grid
+// Follows the pointer to the tile or section a click would go to. Path
+// segments and buttons keep their own hover. Also run each frame, as the grid
 // scrolls under a still pointer.
 @(private = "file")
 grid_hover :: proc(v: ^Viewer) {
 	g := &v.grid
 	x, y := g.paths.pointer.x, g.paths.pointer.y
-	cell, pinned := -1, false
-	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 && !(browsing(v) && y < BAR_HEIGHT) {
-		pinned = on_pinned(v, y)
-		if !pinned do cell = feed.hit(&g.feed, x, y + g.scroll)
+	cell, bar := -1, false
+	if g.pointer_in && v.mode == .Grid && g.paths.hover == 0 {
+		if y < BAR_HEIGHT do bar = bar_section(v) >= 0
+		else do cell = feed.hit(&g.feed, x, y + g.scroll)
 	}
-	if cell != g.hover || pinned != g.pin_hover do v.dirty = true
-	g.hover, g.pin_hover = cell, pinned
+	if cell != g.hover || bar != g.bar_hover do v.dirty = true
+	g.hover, g.bar_hover = cell, bar
 }
 
 grid_pinch :: proc(v: ^Viewer, scale: f32, begin := false) {

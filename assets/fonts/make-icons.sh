@@ -12,10 +12,12 @@
 #   e0d7 folder
 #   e29a sliders-horizontal
 #   e148 rotate-ccw
+#   e0ff layout-grid
+#   e1d9 layout-list
 set -euo pipefail
 cd "$(dirname "$0")"
 version=1.84.0
-codepoints=U+E0F5,U+E06E,U+E06F,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C,U+E0D7,U+E29A,U+E148
+codepoints=U+E0F5,U+E06E,U+E06F,U+E0F9,U+E1B2,U+E111,U+E09E,U+E06C,U+E0D7,U+E29A,U+E148,U+E0FF,U+E1D9
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -sSfL -o "$tmp/lucide.ttf" "https://unpkg.com/lucide-static@$version/font/lucide.ttf"

@@ -33,6 +33,7 @@ import SDL "vendor:sdl3"
 
 HEADER_THREADS :: 4
 HEADER_CHUNK :: 32 // positions per chunk; results go out after each
+HEADERS_QUIET :: 500 * time.Millisecond // a shorter pass shows no progress
 
 Header_Result :: struct {
 	id:     int,
@@ -129,6 +130,15 @@ headers_drain :: proc(h: ^Headers, out: ^[dynamic]Header_Result) -> (finished: b
 	append(out, ..h.done[:])
 	clear(&h.done)
 	return h.finished == h.total
+}
+
+// How much of the pass is done, or -1 when it is over or has only just
+// started: with the dates in the disk cache it takes a moment, not worth
+// telling.
+headers_percent :: proc(h: ^Headers) -> int {
+	sync.guard(&h.mutex)
+	if h.finished >= h.total || time.tick_since(h.started) < HEADERS_QUIET do return -1
+	return h.finished * 100 / h.total
 }
 
 @(private = "file")
