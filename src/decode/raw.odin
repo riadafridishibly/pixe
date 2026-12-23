@@ -152,7 +152,8 @@ raw_preview :: proc(f: ^os.File, buf: []u8) -> (p: Raw_Preview, ok: bool, io_err
 	best_area := 0
 	for c in candidates[:ncand] {
 		hdr, sof, hok, herr := jpeg_header_at(f, c.offset, buf)
-		if herr {
+		// With a size found, only the preview's Exif couldn't be read.
+		if herr && !hok {
 			io_error = true
 			return
 		}

@@ -133,6 +133,16 @@ fail_reads_from :: proc(f: ^os.File, at: i64) {
 	}
 }
 
+// An Exif block whose Make is stored 100000 bytes into it.
+@(private)
+FAR_EXIF := [?]u8 {
+	'E', 'x', 'i', 'f', 0, 0,
+	'M', 'M', 0, 42, 0, 0, 0, 8,
+	0, 1,
+	0x01, 0x0F, 0, 2, 0, 0, 0, 5, 0, 1, 0x86, 0xA0,
+	0, 0, 0, 0,
+}
+
 // A read that fails partway is reported, whether or not the size was found.
 @(test)
 header_failed_read :: proc(t: ^testing.T) {
@@ -170,6 +180,16 @@ header_failed_read :: proc(t: ^testing.T) {
 	hdr, ok, io_error := read(t, path, jpeg[:], max(i64))
 	testing.expect(t, ok && !io_error && hdr.taken != 0)
 	hdr, ok, io_error = read(t, path, jpeg[:], at + 1)
+	testing.expect(t, ok && io_error)
+	testing.expect_value(t, hdr, Header{640, 480, 1, 0})
+
+	// Before the frame header, which is still read.
+	clear(&jpeg)
+	append(&jpeg, 0xFF, 0xD8)
+	segment(&jpeg, 0xE1, FAR_EXIF[:])
+	segment(&jpeg, 0xE2, make([]u8, 200, context.temp_allocator)) // so that the buffer is filled again
+	segment(&jpeg, 0xC0, {8, 1, 224, 2, 128, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1})
+	hdr, ok, io_error = read(t, path, jpeg[:], i64(len(jpeg)))
 	testing.expect(t, ok && io_error)
 	testing.expect_value(t, hdr, Header{640, 480, 1, 0})
 }
