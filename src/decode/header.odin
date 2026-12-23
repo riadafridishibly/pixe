@@ -14,8 +14,8 @@ Header :: struct {
 // files), and stops at the frame header, or at the image data if no Exif
 // block came before the frame header (jpeg_orientation looks that far too).
 // Returns false if the file can't be read or has no frame header before the
-// image data; `io_error` then tells the first apart, which may succeed on
-// another try.
+// image data. `io_error` tells that a read failed, which may succeed on
+// another try; with a size found, the orientation or the date may be missing.
 jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -30,7 +30,8 @@ jpeg_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error
 @(private)
 jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof: u8, ok: bool, io_error: bool) {
 	base := start // file offset of buf[0]
-	n := fill(f, buf, base, &io_error) or_return
+	n, read := fill(f, buf, base)
+	if !read do return hdr, sof, ok, true
 	if n < 4 || buf[0] != 0xFF || buf[1] != 0xD8 do return
 	hdr.orientation = 1
 	exif := false
@@ -39,7 +40,8 @@ jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof:
 		if i + 4 > n {
 			base += i64(i)
 			i = 0
-			n = fill(f, buf, base, &io_error) or_return
+			n, read = fill(f, buf, base)
+			if !read do return hdr, sof, ok, true
 			if n < 4 do return
 		}
 		if buf[i] != 0xFF do return
@@ -64,7 +66,8 @@ jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof:
 			if i + 2 + size > n && i > 0 {
 				base += i64(i)
 				i = 0
-				n = fill(f, buf, base, &io_error) or_return
+				n, read = fill(f, buf, base)
+				if !read do return hdr, sof, ok, true
 				if n < 4 do return
 			}
 			seg := buf[i + 4:min(i + 2 + size, n)]
@@ -79,8 +82,10 @@ jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof:
 			} else if len(seg) >= 6 && string(seg[:6]) == "Exif\x00\x00" {
 				hdr.orientation = tiff_orientation(seg[6:])
 				// The part of the block that didn't fit is read from the file.
-				e, _ := exif_parse(&Tiff_Source{data = seg[6:], f = f, base = base + i64(i) + 10})
+				src := Tiff_Source{data = seg[6:], f = f, base = base + i64(i) + 10}
+				e, _ := exif_parse(&src)
 				hdr.taken = exif_seconds(&e)
+				io_error = src.failed // still goes on to the size
 				exif = true
 				if ok do return
 			}
@@ -89,14 +94,12 @@ jpeg_header_at :: proc(f: ^os.File, start: i64, buf: []u8) -> (hdr: Header, sof:
 	}
 }
 
-// Reads from `offset` into buf; false, with io_error set, if the read failed
-// before the end of the file.
+// Reads from `offset` into buf; false if the read failed before the end of
+// the file.
 @(private = "file")
-fill :: proc(f: ^os.File, buf: []u8, offset: i64, io_error: ^bool) -> (int, bool) {
-	n, err := os.read_at(f, buf, offset)
-	if err != nil && err != .EOF && n <= 0 {
-		io_error^ = true
-		return 0, false
-	}
-	return max(n, 0), true
+fill :: proc(f: ^os.File, buf: []u8, offset: i64) -> (n: int, ok: bool) {
+	err: os.Error
+	n, err = os.read_at(f, buf, offset)
+	n = max(n, 0)
+	return n, n > 0 || err == nil || err == .EOF
 }

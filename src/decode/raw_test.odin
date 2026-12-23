@@ -347,3 +347,55 @@ raw_develop_fails_cleanly :: proc(t: ^testing.T) {
 	testing.expect(t, err != .None)
 	testing.expect(t, d.frame == nil)
 }
+
+// A file that couldn't be read isn't recorded as one without a preview.
+@(test)
+raw_preview_failed_read :: proc(t: ^testing.T) {
+	data, preview_at := dng_like(true)
+	defer delete(data)
+	path := write_temp(t, "failed-read.dng", data)
+	defer os.remove(path)
+	buf := make([]u8, 16 << 10)
+	defer delete(buf)
+	// The TIFF header, the IFDs, the preview.
+	for from in ([]i64{0, 1, i64(preview_at)}) {
+		f, err := os.open(path)
+		if !testing.expect(t, err == nil) do return
+		defer os.close(f)
+		fail_reads_from(f, from)
+		_, ok, io_error := raw_preview(f, buf)
+		testing.expectf(t, !ok && io_error, "not reported from byte %d", from)
+	}
+}
+
+// Exif that can't be read, in the preview used or in another, doesn't stop
+// the RAW from opening.
+@(test)
+raw_preview_failed_exif :: proc(t: ^testing.T) {
+	with_exif :: proc(w, h: int) -> []u8 {
+		jpeg := make([dynamic]u8, context.temp_allocator)
+		append(&jpeg, 0xFF, 0xD8, 0xFF, 0xE1, 0, u8(len(FAR_EXIF) + 2))
+		append(&jpeg, ..FAR_EXIF[:])
+		append(&jpeg, ..fake_jpeg(w, h)[2:])
+		return jpeg[:]
+	}
+	for previews in ([][2][]u8{{with_exif(160, 120), fake_jpeg(4000, 3000)}, {fake_jpeg(160, 120), with_exif(4000, 3000)}}) {
+		t_ := tiff_begin(true)
+		small, large := previews[0], previews[1]
+		small_at, large_at := blob(&t_, small), blob(&t_, large)
+		ifd1 := ifd(&t_, {{0x0201, LONG, 1, large_at}, {0x0202, LONG, 1, u32(len(large))}})
+		ifd0 := ifd(&t_, {{0x0201, LONG, 1, small_at}, {0x0202, LONG, 1, u32(len(small))}}, next = ifd1)
+		data := tiff_end(&t_, ifd0)
+		defer delete(data)
+		path := write_temp(t, "failed-exif.dng", data)
+		defer os.remove(path)
+		f, err := os.open(path)
+		if !testing.expect(t, err == nil) do return
+		defer os.close(f)
+		fail_reads_from(f, i64(len(data)))
+		buf: [1 << 10]u8
+		p, ok, io_error := raw_preview(f, buf[:])
+		testing.expect(t, ok && !io_error)
+		testing.expect_value(t, p.w, 4000)
+	}
+}

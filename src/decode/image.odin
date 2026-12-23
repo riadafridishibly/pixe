@@ -149,8 +149,10 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 		p, ok, io_error = raw_preview(f, buf)
 		hdr = {p.w, p.h, p.orientation, 0}
 		if ok {
-			e, _ := exif_parse(&Tiff_Source{f = f})
+			src := Tiff_Source{f = f}
+			e, _ := exif_parse(&src)
 			hdr.taken = exif_seconds(&e)
+			io_error = src.failed
 		}
 	case .Heif:
 		hdr, ok = imageio_header(path)
