@@ -35,7 +35,7 @@ import "core:thread"
 import "core:time"
 import "../library"
 
-SCHEMA_VERSION :: 2
+SCHEMA_VERSION :: 3
 NOT_READ :: min(i64) // in Cache.taken: the header pass hasn't read the date yet
 PRUNE_GRACE :: 24 * 60 * 60 // seconds a folder must be unused before it can be dropped
 TOUCH_INTERVAL :: 60 * 60 // seconds between marking this launch's folders as used
@@ -169,9 +169,13 @@ setup :: proc(db: Db, dir: string) -> bool {
 	}
 	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
 	// Keeps the thumbnails; the header pass reads the dates of these rows
-	// again. If that fails, the cache starts over like any other version.
-	if version == 1 {
-		if exec(db, fmt.ctprintf("ALTER TABLE images ADD COLUMN taken INTEGER; PRAGMA user_version = %d;", SCHEMA_VERSION)) {
+	// again: all of them from schema 1, which had none, and those without a
+	// date from schema 2, which didn't read a HEIC's. By date rather than by
+	// name, as a HEIC may be called .jpg. If that fails, the cache starts
+	// over like any other version.
+	if version == 1 || version == 2 {
+		upgrade := "ALTER TABLE images ADD COLUMN taken INTEGER" if version == 1 else "UPDATE images SET taken = NULL WHERE taken = 0"
+		if exec(db, fmt.ctprintf("%s; PRAGMA user_version = %d;", upgrade, SCHEMA_VERSION)) {
 			return exec(db, "COMMIT")
 		}
 	}
