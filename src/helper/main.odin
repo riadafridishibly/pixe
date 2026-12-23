@@ -72,6 +72,7 @@ scan :: proc(arg: string, flags: []string) -> ! {
 
 	bufio.writer_init(&out.w, os.to_writer(os.stdout), 64 * 1024)
 	bufio.writer_write_string(&out.w, library.REMOTE_MAGIC)
+	library.write_root(&out, abs)
 
 	s.on_folder = proc(dir: string, names: []library.Found) {library.write_folder(&out, dir, names)}
 	library.scan_start(&s, {abs}, s.recursive)

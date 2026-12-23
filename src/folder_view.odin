@@ -5,14 +5,13 @@ import "core:math"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "clay"
 import "ui"
 
 // Folder view: the grid shows one folder at a time, like a file browser. Its
 // subfolders come first as square tiles, each showing the first photo in its
 // subtree and how many photos the subtree holds, then the photos directly in
-// the folder. A bar over the top shows the folder's path; clicking a segment
-// goes to that folder. With several folders opened, the top level holds a
+// the folder. The bar over the grid (grid_bar.odin) shows the folder's path;
+// clicking a segment goes to that folder. With several folders opened, the top level holds a
 // tile for each.
 //
 // The feed lays out cells: the folder tiles, then the folder's own photos,
@@ -21,10 +20,6 @@ import "ui"
 //
 // Sizes are points.
 
-BAR_HEIGHT :: 44
-BAR_TEXT :: 14
-BAR_BUTTON :: 28 // height of the up button and the path segments
-BAR_BG :: clay.Color{0.08, 0.08, 0.08, 0.92}
 TILE_CAPTION :: 50 // below a folder tile's cover: its name and photo count
 TILE_CAPTION_PAD :: 10
 TILE_NAME :: 14
@@ -124,7 +119,6 @@ cell_center_pos :: proc(v: ^Viewer, c: int) -> int {
 
 // The folder the view starts at: the opened folder, or the top over several.
 // An opened folder inside another one is part of it.
-@(private = "file")
 browse_top :: proc(v: ^Viewer) -> string {
 	g := &v.grid
 	top := ""
@@ -139,9 +133,8 @@ browse_top :: proc(v: ^Viewer) -> string {
 @(private = "file")
 root_label :: proc(v: ^Viewer, r: int) -> string {
 	g := &v.grid
-	abs := g.roots[r].abs
-	if g.home != "" && abs == g.home do return HOME_CRUMB
-	return filepath.base(abs)
+	if g.home != "" && g.roots[r].abs == g.home do return HOME_CRUMB
+	return g.roots[r].label
 }
 
 // Shows `level`. The selection stays on the photo at v.cur if it is in the
@@ -231,18 +224,17 @@ browse_build :: proc(v: ^Viewer, level: string, from := "") {
 	g.has_desired = false
 }
 
-// The path segments from the top to the level shown.
-browse_crumbs :: proc(v: ^Viewer) -> []Crumb {
-	b := &v.grid.browse
+// The path segments from the top to a level.
+level_crumbs :: proc(v: ^Viewer, level: string) -> []Crumb {
 	out := make([dynamic]Crumb, context.temp_allocator)
 	if browse_top(v) == "" do append(&out, Crumb{label = ALL_FOLDERS, dir = "", go = true})
-	if b.level != "" do append(&out, ..path_crumbs(v, b.level, outer = true))
+	if level != "" do append(&out, ..path_crumbs(v, level, outer = true))
 	return out[:]
 }
 
 // The folder above the one shown, if the view can go there.
 browse_parent :: proc(v: ^Viewer) -> (string, bool) {
-	crumbs := browse_crumbs(v)
+	crumbs := level_crumbs(v, v.grid.browse.level)
 	for i := len(crumbs) - 2; i >= 0; i -= 1 {
 		if crumbs[i].go do return crumbs[i].dir, true
 	}
@@ -314,55 +306,6 @@ browse_follow :: proc(v: ^Viewer) {
 }
 
 // ---- drawing ----
-
-// The bar over the top of the folder view: an up button, the path, and what
-// the folder holds. Part of layout_paths.
-layout_bar :: proc(v: ^Viewer) {
-	g := &v.grid
-	b := &g.browse
-	p := &g.paths
-	crumbs := browse_crumbs(v)
-	_, has_up := browse_parent(v)
-
-	summary: string
-	{
-		n := len(b.folders)
-		parts := make([dynamic]string, context.temp_allocator)
-		if n > 0 do append(&parts, fmt.tprintf("%d folder%s", n, "" if n == 1 else "s"))
-		if b.count > 0 do append(&parts, fmt.tprintf("%d photo%s", b.count, "" if b.count == 1 else "s"))
-		summary = strings.join(parts[:], "  ·  ", context.temp_allocator)
-	}
-	avail := v.pts_w - 2 * GRID_PADDING - 8 - path_width(v, summary, 12, .Regular) - 24
-	if has_up do avail -= BAR_BUTTON + 8
-
-	if clay.UI()({
-		floating = {attachTo = .Root, zIndex = 3},
-		layout = {
-			sizing = {clay.SizingFixed(v.pts_w), clay.SizingFixed(BAR_HEIGHT)},
-			padding = {left = GRID_PADDING, right = GRID_PADDING + 4},
-			childGap = 4,
-			childAlignment = {y = .Center},
-		},
-		backgroundColor = BAR_BG,
-		border = {color = CHROME_EDGE, width = {bottom = 1}},
-	}) {
-		if has_up {
-			id := clay.ID("up")
-			if clay.UI()({
-				id = id,
-				layout = {sizing = {clay.SizingFixed(BAR_BUTTON), clay.SizingFixed(BAR_BUTTON)}, childAlignment = {.Center, .Center}},
-				backgroundColor = PATH_HOVER if p.hover == id.id else {},
-				cornerRadius = clay.CornerRadiusAll(BAR_BUTTON / 2),
-			}) {
-				path_icon(.Chevron_Left, 18, ui.FG)
-			}
-			append(&p.hits, Path_Hit{id = id, up = true})
-		}
-		layout_path(v, "bar", crumbs, BAR_TEXT, avail, BAR_BUTTON, live_last = false)
-		if clay.UI()({layout = {sizing = {width = clay.SizingGrow({})}}}) {}
-		clay.TextDynamic(summary, path_text(12, ui.DIM, .Regular))
-	}
-}
 
 // Two edges peeking out above a folder tile's cover, each narrower and
 // fainter than the one in front, so the tile reads as a stack of photos.

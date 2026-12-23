@@ -430,6 +430,7 @@ poll_scan :: proc(v: ^Viewer) {
 	for e in library.scan_progress(&v.scan).remote_errors do log.error(e)
 	v.scanning = false
 	v.list = &v.scan.list
+	roots_add_remotes(v)
 	v.n = library.list_len(v.list)
 	resize(&v.grid.aspects, len(v.list.entries))
 	clear(&v.dates)

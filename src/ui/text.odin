@@ -44,6 +44,8 @@ Icon :: enum rune {
 	Folder        = 0xe0d7,
 	Sliders       = 0xe29a,
 	Reset         = 0xe148,
+	Layout_Grid   = 0xe0ff,
+	Layout_List   = 0xe1d9,
 }
 
 @(private = "file")

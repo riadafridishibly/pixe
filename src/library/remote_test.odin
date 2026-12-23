@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:io"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 @(private = "file")
@@ -37,6 +38,7 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 	defer bytes.buffer_destroy(buf)
 	bufio.writer_init(&test_out.w, bytes.buffer_to_stream(buf))
 	defer bufio.writer_destroy(&test_out.w)
+	write_root(&test_out, root)
 	h: Scanner
 	h.on_folder = proc(dir: string, names: []Found) {write_folder(&test_out, dir, names)}
 	scan_start(&h, {root}, true)
@@ -46,7 +48,7 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.list.entries), 0) // all of it went out
 	scan_destroy(&h)
 
-	read :: proc(data: []u8) -> (paths: []string, p: Progress) {
+	read :: proc(data: []u8) -> (paths: []string, opened: string, p: Progress) {
 		bytes.reader_init(&test_in, data)
 		r := Remote{host = "host"}
 		r.open = proc(r: ^Remote, flags: []string) -> (io.Reader, string) {return bytes.reader_to_stream(&test_in), ""}
@@ -61,24 +63,27 @@ remote_records_round_trip :: proc(t: ^testing.T) {
 			if !is_remote(&s.list, id) do continue
 			append(&out, fmt.tprintf("%s/%s|%s|%d", s.list.dirs[e.dir], e.name, e.twin, e.size))
 		}
+		opened = strings.clone(r.root, context.temp_allocator)
+		delete(r.root)
 		delete(r.err)
 		scan_destroy(&s)
 		slice.sort(out[:])
-		return out[:], p
+		return out[:], opened, p
 	}
 
-	paths, p := read(bytes.buffer_to_bytes(buf))
+	paths, opened, p := read(bytes.buffer_to_bytes(buf))
 	want := []string {
 		fmt.tprintf("host:%s/a/b/z.jpeg||3", root),
 		fmt.tprintf("host:%s/a/y.JPG|y.dng|3", root),
 		fmt.tprintf("host:%s/x.jpg||3", root),
 	}
 	testing.expectf(t, slice.equal(paths, want), "got %v", paths)
+	testing.expect_value(t, opened, fmt.tprintf("host:%s", root))
 	testing.expect_value(t, p.dirs, hp.dirs)
 	testing.expect_value(t, p.files, hp.files)
 	testing.expect_value(t, len(p.remote_errors), 0)
 
-	_, p = read(bytes.buffer_to_bytes(buf)[:bytes.buffer_length(buf) / 2])
+	_, _, p = read(bytes.buffer_to_bytes(buf)[:bytes.buffer_length(buf) / 2])
 	testing.expect_value(t, len(p.remote_errors), 1)
 }
 

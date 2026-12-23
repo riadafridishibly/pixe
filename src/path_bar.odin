@@ -8,8 +8,8 @@ import "clay"
 import "feed"
 import "ui"
 
-// Folder paths in the grid, laid out with Clay: the folder view's bar, the
-// section headers and the pinned header. A segment naming a folder in the
+// Folder paths in the grid, laid out with Clay: in the bar over it
+// (grid_bar.odin) and in the section headers. A segment naming a folder in the
 // list highlights under the pointer, and clicking it shows that folder in
 // the folder view.
 //
@@ -29,10 +29,17 @@ Crumb :: struct {
 	go:    bool, // false above the opened folder, which the list doesn't hold
 }
 
+Path_Hit_Kind :: enum u8 {
+	Folder, // a path segment
+	Up, // the folder view's up button
+	Sort, // the bar's menus
+	View,
+}
+
 Path_Hit :: struct {
-	id:  clay.ElementId,
-	dir: string,
-	up:  bool, // the folder view's up button
+	id:   clay.ElementId,
+	kind: Path_Hit_Kind,
+	dir:  string, // the segment's folder
 }
 
 Path_UI :: struct {
@@ -79,7 +86,7 @@ path_crumbs :: proc(v: ^Viewer, dir: string, outer := false) -> []Crumb {
 	} else if v.opts.full_path {
 		split(&out, abs)
 	} else {
-		append(&out, Crumb{label = filepath.base(root.abs)})
+		append(&out, Crumb{label = root.label})
 		split(&out, rest)
 	}
 	if len(out) == 0 do append(&out, Crumb{label = dir})
@@ -113,10 +120,6 @@ path_icon :: proc(i: ui.Icon, size: f32, color: ui.Color) {
 	clay.TextDynamic(strings.clone(string(buf[:n]), context.temp_allocator), path_text(size, color, .Icons))
 }
 
-path_fade :: proc(c: ui.Color, a: f32) -> ui.Color {
-	return {c.r, c.g, c.b, c.a * a}
-}
-
 // Text width in points.
 path_width :: proc(v: ^Viewer, s: string, size: f32, font: ui.Font) -> f32 {
 	scale := v.pix_w / v.pts_w
@@ -127,8 +130,8 @@ path_width :: proc(v: ^Viewer, s: string, size: f32, font: ui.Font) -> f32 {
 // `avail` points: leading segments that don't fit give way to "…", and the
 // last is cut short if it alone doesn't. Segments that go somewhere record a
 // hit under ids `key`, 0.. . The last one goes somewhere only with
-// `live_last`: the folder view's bar ends at the folder it shows.
-layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, height: f32, live_last: bool, alpha: f32 = 1) {
+// `live_last`: in the folder view, the bar ends at the folder it shows.
+layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, height: f32, live_last: bool) {
 	if len(crumbs) == 0 do return
 	p := &v.grid.paths
 	n := len(crumbs)
@@ -160,7 +163,7 @@ layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, heigh
 	last_room := avail - (total - seg_w(v, crumbs[n - 1], true, size)) - (ellipsis_w if skip > 0 else 0)
 
 	if clay.UI()({layout = {sizing = {height = clay.SizingFixed(height)}, childGap = 2, childAlignment = {y = .Center}}}) {
-		faint := path_fade(ui.FAINT, alpha)
+		faint := ui.FAINT
 		if skip > 0 {
 			// Padded like a segment, so it lines up where the first one would.
 			if clay.UI()({layout = {padding = {left = PATH_PAD, right = PATH_PAD}}}) {
@@ -174,7 +177,7 @@ layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, heigh
 			live := c.go && (!last || live_last)
 			id := clay.ID(key, u32(i))
 			hovered := live && p.hover == id.id
-			color := path_fade(ui.FG if last || hovered else ui.DIM, alpha)
+			color := ui.FG if last || hovered else ui.DIM
 			label := label_of(v, c, last)
 			if last && seg_w(v, c, true, size) > last_room {
 				scale := v.pix_w / v.pts_w
@@ -183,7 +186,7 @@ layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, heigh
 			if clay.UI()({
 				id = id,
 				layout = {sizing = {height = clay.SizingFixed(height)}, padding = {left = PATH_PAD, right = PATH_PAD}, childGap = 5, childAlignment = {y = .Center}},
-				backgroundColor = path_fade(PATH_HOVER, alpha) if hovered else {},
+				backgroundColor = PATH_HOVER if hovered else {},
 				cornerRadius = clay.CornerRadiusAll(6),
 			}) {
 				if c.label == HOME_CRUMB do path_icon(.Home, size, color)
@@ -195,8 +198,8 @@ layout_path :: proc(v: ^Viewer, key: string, crumbs: []Crumb, size, avail, heigh
 	}
 }
 
-// Lays out the paths over the grid and queues their drawing: the folder
-// view's bar, or the section headers on screen and the pinned header.
+// Lays out the paths over the grid and queues their drawing: the section
+// headers on screen, and the bar over them.
 layout_paths :: proc(v: ^Viewer) {
 	g := &v.grid
 	p := &g.paths
@@ -204,16 +207,14 @@ layout_paths :: proc(v: ^Viewer) {
 	scale := v.pix_w / v.pts_w
 	ui.layer_begin(&p.layer, v.pts_w, v.pts_h, scale, p.pointer, false)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow({}), clay.SizingGrow({})}}}) {
-		if browsing(v) {
-			layout_bar(v)
-		} else if g.folders && v.list != nil {
+		if grid_view(v) == .Headers && v.list != nil {
 			f := &g.feed
 			for bi := feed.block_at(f, g.scroll); bi < len(f.blocks) && f.blocks[bi].y <= g.scroll + v.pts_h; bi += 1 {
 				b := f.blocks[bi]
 				if b.kind == .Header do layout_header(v, b.index, b.y - g.scroll)
 			}
-			layout_pinned(v)
 		}
+		if v.list != nil do layout_bar(v)
 	}
 	ui.layer_end(&p.layer)
 	// The layout moved under a still pointer: hover follows it.
@@ -251,13 +252,21 @@ path_leave :: proc(v: ^Viewer) {
 	v.grid.paths.hover = 0
 }
 
-// A click at x, y in points. Returns whether a path segment or the up
-// button took it.
+// A click at x, y in points. Returns whether a path segment or a button of
+// the bar took it.
 path_click :: proc(v: ^Viewer, x, y: f32) -> bool {
 	v.grid.paths.pointer = {x, y}
 	h, ok := path_hit(v, true)
 	if !ok do return false
-	if h.up do browse_up(v)
-	else do browse_show(v, h.dir)
+	switch h.kind {
+	case .Folder:
+		browse_show(v, h.dir)
+	case .Up:
+		browse_up(v)
+	case .Sort, .View:
+		// path_hit left the layer's Clay context current.
+		b := clay.GetElementData(h.id).boundingBox
+		menu_drop(v, h.kind, b.x + b.width)
+	}
 	return true
 }
