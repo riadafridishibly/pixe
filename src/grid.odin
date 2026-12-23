@@ -108,6 +108,7 @@ Grid :: struct {
 	hover:       int, // the cell under the pointer, -1 for none
 	bar_hover:   bool, // the pointer is on the bar, where a click scrolls to the top of the section
 	scrubbing:   bool, // dragging in the date scrubber
+	scrub_click: bool, // the last odd click of a fast run was in the scrubber
 	scrub_y:     f32, // the pointer on the scrubber's track, -1 when it isn't there
 	scrub_seen:  f32, // scroll at the last scrub_fast
 	reading:     int, // percent of the dates read, for the bar; -1 when it doesn't show
@@ -299,6 +300,7 @@ grid_relayout :: proc(v: ^Viewer) {
 	}
 
 	if has_scrubber(v) do months_build(v)
+	else do g.scrubbing = false
 	clear(&f.sections)
 	if browsing(v) {
 		// The folder tiles, then the folder's own photos on rows of their own.
@@ -575,11 +577,17 @@ grid_open :: proc(v: ^Viewer, c: int) {
 
 // A click opens the folder or photo under it. Fast clicks come in pairs:
 // the second of each is the rest of a double click, which the first already
-// handled. x, y in points from the window's top left.
+// handled. In the date scrubber both count, but not a second click whose
+// first picked something in a menu over it. x, y in points from the window's
+// top left.
 grid_click :: proc(v: ^Viewer, x, y: f32, clicks: int) {
-	if scrub_press(v, x, y) || clicks % 2 == 0 do return
-	if path_click(v, x, y) || bar_click(v, y) do return
 	g := &v.grid
+	if clicks % 2 == 1 || g.scrub_click {
+		g.scrub_click = scrub_press(v, x, y)
+		if g.scrub_click do return
+	}
+	if clicks % 2 == 0 do return
+	if path_click(v, x, y) || bar_click(v, y) do return
 	c := feed.hit(&g.feed, x, y + g.scroll)
 	if c < 0 do return
 	select(v, c)

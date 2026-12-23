@@ -645,6 +645,7 @@ handle_event :: proc(v: ^Viewer, ev: SDL.Event, shim: bool) -> bool {
 		if v.palette.open do palette_text(v, ev.text.text)
 	case .MOUSE_BUTTON_DOWN:
 		watchdog_input(&v.watchdog, {kind = .Mouse_Down, x = f32(ev.button.button), y = f32(ev.button.clicks)})
+		if ev.button.clicks % 2 == 1 do v.grid.scrub_click = false // grid_click sets it, unless something else takes the click
 		if v.palette.open {
 			if ev.button.button == SDL.BUTTON_LEFT && ev.button.clicks % 2 == 1 {
 				// The second click of a double click here isn't one on the image.
