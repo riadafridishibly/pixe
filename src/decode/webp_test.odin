@@ -318,6 +318,41 @@ webp_orientation :: proc(t: ^testing.T) {
 	}
 }
 
+// As heif_exif_failed_read. A cut file and one that ends in zeros have no
+// EXIF, which isn't a failure, and the walk stops at the first zeros.
+@(test)
+webp_exif_failed_read :: proc(t: ^testing.T) {
+	data := make_exif_webp(sample_tiff(), padding = 4000)
+	at, _, ok := webp_exif_block(&Tiff_Source{data = data})
+	testing.expect(t, ok)
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-webp-failed-read-test.webp", dir)
+	defer os.remove(path)
+	buf: [1 << 10]u8
+
+	testing.expect(t, os.write_entire_file(path, data) == nil)
+	w, err := os.open(path, {.Write})
+	if !testing.expect(t, err == nil) do return
+	defer os.close(w)
+	src := Tiff_Source{data = data[:64], f = w}
+	_, _, ok = webp_exif_block(&src)
+	testing.expect(t, !ok && src.failed)
+
+	testing.expect(t, os.write_entire_file(path, data[:at - 8]) == nil)
+	hdr, hok, io_error := image_header(path, buf[:])
+	testing.expect(t, hok && !io_error)
+	testing.expect_value(t, hdr, Header{2, 1, 1, 0})
+
+	// EXIF after the zeros shows whether the walk went past them.
+	zeros := make([dynamic]u8, context.temp_allocator)
+	append(&zeros, ..data[:at - 8])
+	append(&zeros, ..make([]u8, 64, context.temp_allocator))
+	append(&zeros, ..data[at - 8:])
+	src = {data = zeros[:]}
+	_, _, ok = webp_exif_block(&src)
+	testing.expect(t, !ok && !src.failed)
+}
+
 @(test)
 webp_exif_damaged :: proc(t: ^testing.T) {
 	data := make_exif_webp(sample_tiff())

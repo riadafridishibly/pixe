@@ -157,8 +157,10 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 		if ok {
 			m, herr := os.read_at(f, buf, 0)
 			if m <= 0 && herr != nil && herr != .EOF do return {}, false, true
-			e, _ := heif_exif(&Tiff_Source{data = buf[:max(m, 0)], f = f})
+			src := Tiff_Source{data = buf[:max(m, 0)], f = f}
+			e, _ := heif_exif(&src)
 			hdr.taken = exif_seconds(&e)
+			io_error = src.failed
 		}
 	case .Jp2, .Cgbi:
 		hdr, ok = imageio_header(path)

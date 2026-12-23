@@ -129,15 +129,17 @@ webp_header_at :: proc(f: ^os.File, buf: []u8) -> (hdr: Header, ok: bool, io_err
 	head := buf[:max(n, 0)]
 	hdr, ok = webp_header(head)
 	if !ok do return
-	at, size, found := webp_exif_block(&Tiff_Source{data = head, f = f})
-	if !found do return
+	src := Tiff_Source{data = head, f = f}
+	at, size, found := webp_exif_block(&src)
+	if !found do return hdr, ok, src.failed
 	n, err = os.read_at(f, buf[:min(size, len(buf))], i64(at))
-	if n <= 0 && err != nil && err != .EOF do return {}, false, true
+	if err != nil && err != .EOF do return hdr, ok, true
 	tiff := buf[:max(n, 0)]
 	hdr.orientation = tiff_orientation(tiff)
-	e, _ := exif_parse(&Tiff_Source{data = tiff, f = f, base = i64(at)})
+	src = {data = tiff, f = f, base = i64(at)}
+	e, _ := exif_parse(&src)
 	hdr.taken = exif_seconds(&e)
-	return
+	return hdr, ok, src.failed
 }
 
 // Opens WebP bytes, which the Image takes over (context.allocator), sized
@@ -319,6 +321,8 @@ webp_exif_block :: proc(s: ^Tiff_Source) -> (at, size: int, ok: bool) {
 		size = int(u32(head[4]) | u32(head[5]) << 8 | u32(head[6]) << 16 | u32(head[7]) << 24)
 		at += 8
 		if string(head[:4]) == "EXIF" do break
+		// The zeros of an unfinished download would read as empty chunks.
+		if string(head[:4]) == "\x00\x00\x00\x00" do return
 		at += size + (size & 1)
 	}
 	// Some writers keep the header a JPEG's Exif segment has.

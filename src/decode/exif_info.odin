@@ -82,6 +82,8 @@ Tiff_Source :: struct {
 	f:    ^os.File,
 	base: i64,
 	le:   bool,
+
+	failed: bool, // a read failed, other than by reaching the end of the file
 }
 
 @(private)
@@ -92,7 +94,8 @@ src_read :: proc(s: ^Tiff_Source, at: int, dst: []u8) -> bool {
 		return true
 	}
 	if s.f == nil do return false
-	n, _ := os.read_at(s.f, dst, s.base + i64(at))
+	n, err := os.read_at(s.f, dst, s.base + i64(at))
+	if err != nil && err != .EOF do s.failed = true
 	return n == len(dst)
 }
 
