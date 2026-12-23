@@ -141,7 +141,7 @@ Viewer :: struct {
 	cur:           int, // position of the current image
 	sort_key:      library.Sort_Key,
 	dates:         [dynamic]i64, // by entry id: date taken, or the fallback once a sort needed it; see sort.odin
-	new_dates:     bool, // the header pass read dates the last sort by date taken didn't have
+	new_dates:     [dynamic]New_Date, // read by the header pass since the last sort by date taken, which puts them in dates
 	resort:        bool, // sort again once the grid is shown and still
 	slots:         map[int]Slot, // by entry id
 	requested:     map[int]bool, // by entry id: whether the request is for the RAW file
@@ -190,6 +190,7 @@ Viewer :: struct {
 run_viewer :: proc(opts: Options) -> bool {
 	v := Viewer{opts = opts, sort_key = opts.sort}
 	defer delete(v.dates)
+	defer delete(v.new_dates)
 	view_reset(&v)
 	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
@@ -526,7 +527,8 @@ rescan :: proc(v: ^Viewer) {
 	v.scanning = true
 	v.list = nil
 	v.n, v.cur = 0, 0
-	v.new_dates, v.resort = false, false
+	clear(&v.new_dates)
+	v.resort = false
 	v.title_at = {}
 	v.dirty = true
 }

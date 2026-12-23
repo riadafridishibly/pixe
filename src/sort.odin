@@ -12,6 +12,12 @@ import SDL "vendor:sdl3"
 // the camera's for a date taken (decode.exif_seconds), this machine's for the
 // file's modification time, which stands in for a photo without one.
 
+// A date taken the header pass read, not in v.dates yet.
+New_Date :: struct {
+	id:    int,
+	taken: i64,
+}
+
 // Changes the sort key.
 set_sort :: proc(v: ^Viewer, key: library.Sort_Key) {
 	if key == v.sort_key do return
@@ -26,7 +32,7 @@ apply_sort :: proc(v: ^Viewer) -> bool {
 	if v.list == nil || v.n == 0 do return false
 	want := library.Sort{key = v.sort_key}
 	if want.key != .Name && (v.grid.browse.on || v.grid.folders) do want.group = .Folder
-	stale := want.key == .Taken && v.new_dates
+	stale := want.key == .Taken && len(v.new_dates) > 0
 	if want == v.list.sort && !stale do return false
 
 	t0 := time.tick_now()
@@ -34,9 +40,10 @@ apply_sort :: proc(v: ^Viewer) -> bool {
 	switch want.key {
 	case .Name:
 	case .Taken:
+		for d in v.new_dates do v.dates[d.id] = d.taken
+		clear(&v.new_dates)
 		for &d, id in v.dates do if d == 0 do d = local_seconds(v.list.entries[id].mtime)
 		dates = v.dates[:]
-		v.new_dates = false
 	case .Modified:
 		dates = make([]i64, len(v.list.entries), context.temp_allocator)
 		for &d, id in dates do d = v.list.entries[id].mtime
@@ -88,7 +95,27 @@ resort :: proc(v: ^Viewer) {
 // clock, in seconds.
 @(private = "file")
 local_seconds :: proc(mtime: i64) -> i64 {
+	return mtime / 1e9 + utc_offset(mtime)
+}
+
+// Seconds this machine's clock is ahead of UTC at a time in nanoseconds since
+// 1970.
+@(private = "file")
+utc_offset :: proc(ns: i64) -> i64 {
 	dt: SDL.DateTime
-	_ = SDL.TimeToDateTime(SDL.Time(mtime), &dt, true)
-	return mtime / 1e9 + i64(dt.utc_offset)
+	_ = SDL.TimeToDateTime(SDL.Time(ns), &dt, true)
+	return i64(dt.utc_offset)
+}
+
+// The month a modification time is in on this machine's clock, its start and
+// end in nanoseconds since 1970 like the time.
+modified_month :: proc(mtime: i64) -> library.Month_Span {
+	// The offset can differ between the two ends (daylight saving time).
+	to_utc :: proc(local: i64) -> i64 {
+		near := local - utc_offset(local * 1e9)
+		return (local - utc_offset(near * 1e9)) * 1e9
+	}
+	s := library.month_span(local_seconds(mtime))
+	s.start, s.end = to_utc(s.start), to_utc(s.end)
+	return s
 }

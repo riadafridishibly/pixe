@@ -33,6 +33,8 @@ options:
   --strip-gap=PTS   gap between images while swiping (default 20)
   --thumb-size=PTS  thumbnail row height (default 200)
   --folders         group thumbnails by folder, with a header for each
+  --months          group thumbnails by month, with a header for each, while
+                    sorted by date
   --folder-view     browse one folder at a time, its subfolders as tiles (B)
   --sort=KEY        name, taken or modified (S); dates sort newest first, and
                     within each folder with --folders or --folder-view
@@ -62,6 +64,7 @@ Options :: struct {
 	strip_gap:    f32,
 	thumb_size:   f32,
 	folders:      bool,
+	months:       bool,
 	folder_view:  bool,
 	sort:         library.Sort_Key,
 	full_path:    bool,
@@ -104,6 +107,8 @@ main :: proc() {
 			opts.no_skip = true
 		case arg == "--folders":
 			opts.folders = true
+		case arg == "--months":
+			opts.months = true
 		case arg == "--folder-view":
 			opts.folder_view = true
 		case strings.has_prefix(arg, "--sort="):

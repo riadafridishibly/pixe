@@ -45,6 +45,7 @@ Menu_Item :: enum u8 {
 	Sort_Taken,
 	Sort_Modified,
 	View_Plain,
+	View_Months,
 	View_Headers,
 	View_Folders,
 }
@@ -112,7 +113,10 @@ menu_drop :: proc(v: ^Viewer, kind: Path_Hit_Kind, right: f32) {
 	if v.scanning || v.n == 0 do return
 	m.count = 0
 	if kind == .Sort do for item in Menu_Item.Sort_Name ..= Menu_Item.Sort_Modified do menu_add(m, item)
-	else do for item in Menu_Item.View_Plain ..= Menu_Item.View_Folders do menu_add(m, item)
+	else do for item in Menu_Item.View_Plain ..= Menu_Item.View_Folders {
+		if item == .View_Months && v.sort_key == .Name do continue
+		menu_add(m, item)
+	}
 	m.at = {max(0, right - MENU_W), BAR_HEIGHT - 4}
 	m.pointer = v.grid.paths.pointer
 	menu_show(v, -1)
@@ -225,6 +229,8 @@ menu_run :: proc(v: ^Viewer, item: Menu_Item) {
 		set_sort(v, .Modified)
 	case .View_Plain:
 		set_view(v, .Plain)
+	case .View_Months:
+		set_view(v, .Months)
 	case .View_Headers:
 		set_view(v, .Headers)
 	case .View_Folders:
@@ -292,6 +298,8 @@ item_label :: proc(item: Menu_Item, folder: bool) -> (name, keys: string) {
 		return "Date Modified", ""
 	case .View_Plain:
 		return "All Photos", ""
+	case .View_Months:
+		return "Month Headers", ""
 	case .View_Headers:
 		return "Folder Headers", "⇧F"
 	case .View_Folders:
@@ -312,6 +320,8 @@ is_checked :: proc(v: ^Viewer, item: Menu_Item) -> bool {
 		return v.sort_key == .Modified
 	case .View_Plain:
 		return grid_view(v) == .Plain
+	case .View_Months:
+		return grid_view(v) == .Months
 	case .View_Headers:
 		return grid_view(v) == .Headers
 	case .View_Folders:

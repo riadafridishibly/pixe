@@ -116,6 +116,7 @@ COMMANDS := [?]Command {
 	{"Sort by date taken", "S", proc(v: ^Viewer) -> bool {return can_sort(v, .Taken)}, proc(v: ^Viewer) {set_sort(v, .Taken)}},
 	{"Sort by date modified", "S", proc(v: ^Viewer) -> bool {return can_sort(v, .Modified)}, proc(v: ^Viewer) {set_sort(v, .Modified)}},
 	{"Toggle folder headers", "⇧F", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v)}, toggle_folders},
+	{"Toggle month headers", "", proc(v: ^Viewer) -> bool {return grid_ready(v) && !browsing(v) && v.sort_key != .Name}, toggle_months},
 	{"Larger thumbnails", "+", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height * ROW_ZOOM_STEP)}},
 	{"Smaller thumbnails", "−", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.grid.row_height / ROW_ZOOM_STEP)}},
 	{"Default thumbnail size", "0", grid_ready, proc(v: ^Viewer) {set_row_height(v, v.opts.thumb_size)}},

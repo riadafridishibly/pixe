@@ -76,6 +76,8 @@ Grid :: struct {
 	feed:        feed.Feed,
 	dirty:       bool, // relayout before the next use
 	folders:     bool, // a section per folder, with a header
+	months:      bool, // a section per month, with a header; see by_month
+	month_list:  [dynamic]library.Month, // by section, while by_month
 	row_height:  f32, // target, points
 	pinch_base:  f32,
 	scroll:      f32, // content y at the top of the view, points
@@ -111,6 +113,7 @@ Grid :: struct {
 grid_init :: proc(v: ^Viewer) {
 	v.grid.row_height = clamp(v.opts.thumb_size, ROW_HEIGHT_MIN, ROW_HEIGHT_MAX)
 	v.grid.folders = v.opts.folders
+	v.grid.months = v.opts.months
 	v.grid.dirty = true
 	v.grid.lo, v.grid.hi = 0, -1
 	v.grid.hover = -1
@@ -125,6 +128,7 @@ grid_destroy :: proc(v: ^Viewer) {
 	delete(g.logged)
 	delete(g.aspects)
 	delete(g.headers)
+	delete(g.month_list)
 	feed.destroy(&g.feed)
 	roots_destroy(v)
 	browse_destroy(v)
@@ -169,9 +173,10 @@ set_aspect :: proc(v: ^Viewer, id: int, aspect: f32) {
 // HEADER_BATCH, while ones near the view go in at once. A decode's aspect is
 // never overwritten.
 //
-// The dates go in with them. Once the pass is over, the date sort is done
-// again if there were new ones; with a photo open, on the way back to the
-// grid, so its neighbours don't change.
+// The dates wait in v.new_dates: the list and its months go by the dates of
+// the last sort. Once the pass is over, the date sort is done again if there
+// were new ones; with a photo open, on the way back to the grid, so its
+// neighbours don't change.
 apply_headers :: proc(v: ^Viewer) {
 	g := &v.grid
 	finished := headers_drain(&v.headers, &g.headers)
@@ -190,15 +195,12 @@ apply_headers :: proc(v: ^Viewer) {
 	if now && len(g.headers) > 0 {
 		for r in g.headers {
 			if known_aspect(v, r.id) == 0 do set_aspect(v, r.id, r.aspect)
-			if r.taken != 0 {
-				v.dates[r.id] = r.taken
-				v.new_dates = true
-			}
+			if r.taken != 0 do append(&v.new_dates, New_Date{r.id, r.taken})
 		}
 		clear(&g.headers)
 		g.headers_at = time.tick_now()
 	}
-	if finished && v.new_dates && v.sort_key == .Taken do v.resort = true
+	if finished && len(v.new_dates) > 0 && v.sort_key == .Taken do v.resort = true
 }
 
 known_aspect :: proc(v: ^Viewer, id: int) -> f32 {
@@ -263,7 +265,7 @@ grid_params :: proc(v: ^Viewer) -> feed.Params {
 		max_row_height = v.pts_h * 0.7,
 		gap = GRID_GAP,
 		padding = GRID_PADDING,
-		header_height = HEADER_HEIGHT if v.grid.folders && !browsing(v) else 0,
+		header_height = HEADER_HEIGHT if has_headers(grid_view(v)) else 0,
 		section_gap = SECTION_GAP if !browsing(v) else TILE_GAP,
 		top = BAR_HEIGHT,
 	}
@@ -298,6 +300,9 @@ grid_relayout :: proc(v: ^Viewer) {
 		b := &g.browse
 		if len(b.folders) > 0 do append(&f.sections, feed.Section{first = 0, count = len(b.folders), footer = TILE_CAPTION})
 		if b.count > 0 do append(&f.sections, feed.Section{first = len(b.folders), count = b.count})
+	} else if by_month(v) {
+		months_build(v)
+		for m in g.month_list do append(&f.sections, feed.Section{first = m.first, count = m.count})
 	} else if g.folders && v.list != nil {
 		start := 0
 		for p in 1 ..< v.n {
@@ -359,7 +364,7 @@ scroll_to_selection :: proc(v: ^Viewer, animate := true) {
 	// Show the section's header along with its first row, and the padding
 	// above the first row of all. All rows stay clear of the bar.
 	top -= BAR_HEIGHT
-	if grid_view(v) == .Headers && feed.in_first_row(f, cur) do top -= HEADER_HEIGHT
+	if has_headers(grid_view(v)) && feed.in_first_row(f, cur) do top -= HEADER_HEIGHT
 	if f.row_of[cur] == 0 do top = 0
 	g.coasting = false
 	from := g.target if g.animating else g.scroll
@@ -461,10 +466,7 @@ set_row_height :: proc(v: ^Viewer, want: f32) {
 
 toggle_folders :: proc(v: ^Viewer) {
 	if browsing(v) do return
-	v.grid.folders = !v.grid.folders
-	if apply_sort(v) do v.grid.browse.fresh = true
-	grid_relayout(v)
-	scroll_to_selection(v, animate = false)
+	set_sections(v, folders = !v.grid.folders, months = false)
 }
 
 // ---- selection ----
