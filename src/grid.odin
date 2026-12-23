@@ -48,8 +48,8 @@ ROW_ZOOM_PER_POINT :: 0.005 // log row height per point of Cmd + trackpad scroll
 THUMB_MARGIN :: 1.0 // view heights kept above and below the visible rows
 THUMB_OVERSAMPLE :: 1.5 // decode size over the row height, for wide cells
 THUMB_REDECODE :: 1.3 // decode again once cells are this much larger than the texture was made for
-THUMB_BUDGET :: 512 << 20 // bytes of all thumbnail textures; the wanted range is never evicted, so it can go over
-THUMB_BUDGET_IMAGE :: 128 << 20 // the same while an image is open, besides the rows on screen
+THUMB_BUDGET :: 512 << 20 // bytes of all thumbnail textures; wanted ones are never evicted, so it can go over
+THUMB_BUDGET_IMAGE :: 128 << 20 // the same while an image is open
 UPLOAD_BUDGET :: 12 // per frame: a thumbnail costs 1, a full image THUMB_COST_IMAGE
 THUMB_COST_IMAGE :: 4
 BADGE_TEXT :: 9 // points
@@ -67,6 +67,7 @@ Thumb :: struct {
 	tex:         gfx.Texture, // nil handle when decoding failed
 	orientation: int,
 	transform:   ^color.Transform,
+	aspect:      f32, // upright, of the file it was made from: a pair's other file can differ
 	max_px:      int, // decode size it was asked for
 	err:         decode.Error,
 	seen:        u64, // Grid.tick when it was last in the wanted range
@@ -250,11 +251,7 @@ enter_image :: proc(v: ^Viewer, pos: int) {
 	// Queued thumbnails would hold up the image's own decode.
 	g.lo, g.hi = 0, -1
 	set_thumb_range(v, g.lo, g.hi)
-	// Make room for full-size images. The rows on screen stay, since the grid
-	// comes back to them unless another image is selected meanwhile.
-	keep_lo, keep_end := 0, 0
-	if len(g.feed.cell_x) == cell_count(v) do keep_lo, keep_end = feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
-	evict_thumbs(v, THUMB_BUDGET_IMAGE, keep_lo, keep_end - 1)
+	evict_thumbs(v) // makes room for full-size images
 	view_reset(v)
 	refresh_neighbors(v)
 	set_title(v)
@@ -726,19 +723,16 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 		g.refresh = true
 		return false
 	}
+	aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 	if r.err == .None || r.src_w > 0 {
-		aspect := f32(r.src_w) / f32(r.src_h) if r.src_w > 0 && r.src_h > 0 else 1
 		if gfx.swaps_axes(r.orientation) do aspect = 1 / aspect
 		set_aspect(v, r.id, aspect)
 	}
-	budget := THUMB_BUDGET
-	if v.mode == .Grid {
-		c := cell_of_id(v, r.id)
-		if c < 0 || c < g.lo || c > g.hi do return false
-	} else {
-		if abs(rel(v, pos_of(v, r.id))) > PLACEHOLDER_RADIUS do return false
-		budget = THUMB_BUDGET_IMAGE
-	}
+	lo, hi := wanted_cells(v)
+	if !thumb_wanted(v, r.id, lo, hi) do return false
+	// A placeholder can arrive after the grid's larger decode: they come from
+	// different loaders.
+	if old, had := g.thumbs[r.id]; had && old.tex.handle != nil && old.max_px > r.max_px do return false
 	if r.err != .None {
 		if !(r.id in g.logged) {
 			g.logged[r.id] = true
@@ -758,9 +752,9 @@ add_thumb :: proc(v: ^Viewer, r: ^Decode_Result) -> bool {
 	tex, ok := gfx.texture_from_staging(&v.r, &r.staging)
 	if !ok do return false
 	if old, had := &g.thumbs[r.id]; had do drop_texture(v, &old.tex)
-	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, max_px = r.max_px, seen = g.tick}
+	g.thumbs[r.id] = {tex = tex, orientation = r.orientation, transform = r.transform, aspect = aspect, max_px = r.max_px, seen = g.tick}
 	g.thumb_bytes += texture_bytes(tex)
-	evict_thumbs(v, budget, g.lo, g.hi)
+	evict_thumbs(v)
 	v.dirty = true
 	if v.opts.stats {
 		from := "cached" if r.cache_hit else "made" if r.disk else "original"
@@ -794,15 +788,38 @@ drop_texture :: proc(v: ^Viewer, t: ^gfx.Texture) {
 	gfx.texture_destroy(&v.r, t)
 }
 
-// Once thumbnails take more than `budget`, destroys the least recently seen
-// ones outside cells keep_lo ..= keep_hi, down to 7/8 of the budget so
-// that steady scrolling doesn't evict on every upload. Among thumbnails seen
-// at the same time, the ones farthest from the selection go first. Failed
+// The cells whose thumbnails are wanted: the range the loader works on, or
+// while an image is open the rows on screen, since the grid comes back to
+// them unless another image is selected meanwhile.
+@(private = "file")
+wanted_cells :: proc(v: ^Viewer) -> (lo, hi: int) {
+	g := &v.grid
+	if v.mode == .Grid do return g.lo, g.hi
+	if len(g.feed.cell_x) != cell_count(v) do return 0, -1
+	first, end := feed.positions_in(&g.feed, g.scroll, g.scroll + v.pts_h)
+	return first, end - 1
+}
+
+// Whether an entry's thumbnail is loaded and kept: it is in wanted_cells, or
+// a placeholder near the open image.
+@(private = "file")
+thumb_wanted :: proc(v: ^Viewer, id: int, lo, hi: int) -> bool {
+	if v.mode == .Image && abs(rel(v, pos_of(v, id))) <= PLACEHOLDER_RADIUS do return true
+	c := cell_of_id(v, id)
+	return c >= 0 && c >= lo && c <= hi
+}
+
+// Once thumbnails take more than the mode's budget, destroys the least
+// recently seen ones that aren't wanted, down to 7/8 of the budget so that
+// steady scrolling doesn't evict on every upload. Among thumbnails seen at
+// the same time, the ones farthest from the selection go first. Failed
 // entries hold no texture and are kept, so they aren't retried.
 @(private = "file")
-evict_thumbs :: proc(v: ^Viewer, budget: int, keep_lo, keep_hi: int) {
+evict_thumbs :: proc(v: ^Viewer) {
 	g := &v.grid
+	budget := THUMB_BUDGET if v.mode == .Grid else THUMB_BUDGET_IMAGE
 	if g.thumb_bytes <= budget do return
+	lo, hi := wanted_cells(v)
 	Old :: struct {
 		id:   int,
 		seen: u64,
@@ -810,9 +827,8 @@ evict_thumbs :: proc(v: ^Viewer, budget: int, keep_lo, keep_hi: int) {
 	}
 	old := make([dynamic]Old, context.temp_allocator)
 	for id, t in g.thumbs {
-		if t.tex.handle == nil do continue
+		if t.tex.handle == nil || thumb_wanted(v, id, lo, hi) do continue
 		c := cell_of_id(v, id)
-		if c >= 0 && c >= keep_lo && c <= keep_hi do continue
 		append(&old, Old{id, t.seen, abs(c - cur_cell(v)) if c >= 0 else max(int)})
 	}
 	slice.sort_by(old[:], proc(a, b: Old) -> bool {

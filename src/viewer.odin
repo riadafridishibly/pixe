@@ -833,7 +833,8 @@ rel :: proc(v: ^Viewer, pos: int) -> int {
 aspect_of :: proc(v: ^Viewer, pos: int) -> f32 {
 	id := id_at(v, pos)
 	if s, ok := v.slots[id]; ok do return slot_aspect(s)
-	if a := known_aspect(v, id); a > 0 do return a // from its thumbnail
+	if t, ok := v.grid.thumbs[id]; ok && t.tex.handle != nil do return t.aspect // drawn in its place
+	if a := known_aspect(v, id); a > 0 do return a
 	return 1
 }
 
@@ -1368,7 +1369,7 @@ draw_image :: proc(v: ^Viewer, d: Draw) {
 	if !ok {
 		// Not decoded yet: its thumbnail, if there is one.
 		t := v.grid.thumbs[id_at(v, d.pos)]
-		s = {tex = t.tex, orientation = t.orientation, transform = t.transform, aspect = aspect_of(v, d.pos)}
+		s = {tex = t.tex, orientation = t.orientation, transform = t.transform, aspect = t.aspect}
 	}
 	if s.tex.handle == nil || d.opacity <= 0 do return
 	rect, uv := image_quad(v, s, d.pos, d.x)
