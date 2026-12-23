@@ -107,7 +107,7 @@ header_rule :: proc(v: ^Viewer, si: int, y0: f32) {
 	if si == 0 do return
 	scale := v.pix_w / v.pts_w
 	pad := math.round(GRID_PADDING * scale)
-	ui.rect(&v.text, pad, y0, v.pix_w - pad, y0 + max(1, math.round(scale / 2)), ui.RULE)
+	ui.rect(&v.text, pad, y0, math.round(grid_width(v) * scale) - pad, y0 + max(1, math.round(scale / 2)), ui.RULE)
 }
 
 // Section si's header, its top y points from the top of the view.
@@ -127,7 +127,7 @@ header_box :: proc(v: ^Viewer, y: f32, left: u16) -> clay.ElementDeclaration {
 	return {
 		floating = {attachTo = .Root, offset = {0, y}, zIndex = 1},
 		layout = {
-			sizing = {clay.SizingFixed(v.pts_w), clay.SizingFixed(HEADER_HEIGHT)},
+			sizing = {clay.SizingFixed(grid_width(v)), clay.SizingFixed(HEADER_HEIGHT)},
 			padding = {left = left, right = GRID_PADDING, bottom = 2},
 			childAlignment = {y = .Bottom},
 		},
