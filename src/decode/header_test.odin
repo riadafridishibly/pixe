@@ -1,6 +1,8 @@
 package decode
 
+import "base:runtime"
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:testing"
 
@@ -116,4 +118,58 @@ header_read_error :: proc(t: ^testing.T) {
 	_, ok, io_error := jpeg_header("/nonexistent/pixe-header-test.jpg", buf)
 	testing.expect(t, !ok)
 	testing.expect(t, io_error)
+}
+
+// Makes reads of `f` that start at `at` or later fail, as on a disk that
+// was unplugged.
+@(private)
+fail_reads_from :: proc(f: ^os.File, at: i64) {
+	@(thread_local) from: i64
+	@(thread_local) real: os.File_Stream_Proc
+	from, real = at, f.stream.procedure
+	f.stream.procedure = proc(data: rawptr, mode: os.File_Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From, allocator: runtime.Allocator) -> (n: i64, err: os.Error) {
+		if mode == .Read_At && offset >= from do return 0, .Invalid_File
+		return real(data, mode, p, offset, whence, allocator)
+	}
+}
+
+// A read that fails partway is reported, whether or not the size was found.
+@(test)
+header_failed_read :: proc(t: ^testing.T) {
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-header-test-failed-read.jpg", dir)
+	defer os.remove(path)
+	read :: proc(t: ^testing.T, path: string, data: []u8, from: i64) -> (Header, bool, bool) {
+		testing.expect(t, os.write_entire_file(path, data) == nil)
+		f, err := os.open(path)
+		testing.expect(t, err == nil)
+		defer os.close(f)
+		fail_reads_from(f, from)
+		buf: [64]u8
+		hdr, _, ok, io_error := jpeg_header_at(f, 0, buf[:])
+		return hdr, ok, io_error
+	}
+
+	// At the start, then on the way to the frame header.
+	data := make_jpeg(640, 480, 6, 4000)
+	defer delete(data)
+	for from in ([]i64{0, 1}) {
+		_, ok, io_error := read(t, path, data[:], from)
+		testing.expect(t, !ok && io_error)
+	}
+
+	// Inside an Exif block larger than the buffer, after the frame header.
+	exif := make([dynamic]u8, context.temp_allocator)
+	append(&exif, "Exif\x00\x00")
+	append(&exif, ..sample_tiff())
+	jpeg := make([dynamic]u8, context.temp_allocator)
+	append(&jpeg, 0xFF, 0xD8)
+	segment(&jpeg, 0xC0, {8, 1, 224, 2, 128, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1})
+	at := i64(len(jpeg))
+	segment(&jpeg, 0xE1, exif[:])
+	hdr, ok, io_error := read(t, path, jpeg[:], max(i64))
+	testing.expect(t, ok && !io_error && hdr.taken != 0)
+	hdr, ok, io_error = read(t, path, jpeg[:], at + 1)
+	testing.expect(t, ok && io_error)
+	testing.expect_value(t, hdr, Header{640, 480, 1, 0})
 }

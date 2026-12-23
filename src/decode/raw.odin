@@ -53,8 +53,7 @@ raw_preview :: proc(f: ^os.File, buf: []u8) -> (p: Raw_Preview, ok: bool, io_err
 	file_size, serr := os.file_size(f)
 	if serr != nil do return {}, false, true
 	head: [8]u8
-	read_exact(f, head[:], 0, &io_error) or_return
-	if !is_tiff(head[:]) do return
+	if !read_exact(f, head[:], 0, &io_error) || !is_tiff(head[:]) do return
 	le := head[0] == 'I'
 
 	Span :: struct {

@@ -347,3 +347,23 @@ raw_develop_fails_cleanly :: proc(t: ^testing.T) {
 	testing.expect(t, err != .None)
 	testing.expect(t, d.frame == nil)
 }
+
+// A file that couldn't be read isn't recorded as one without a preview.
+@(test)
+raw_preview_failed_read :: proc(t: ^testing.T) {
+	data, preview_at := dng_like(true)
+	defer delete(data)
+	path := write_temp(t, "failed-read.dng", data)
+	defer os.remove(path)
+	buf := make([]u8, 16 << 10)
+	defer delete(buf)
+	// The TIFF header, the IFDs, the preview.
+	for from in ([]i64{0, 1, i64(preview_at)}) {
+		f, err := os.open(path)
+		if !testing.expect(t, err == nil) do return
+		defer os.close(f)
+		fail_reads_from(f, from)
+		_, ok, io_error := raw_preview(f, buf)
+		testing.expectf(t, !ok && io_error, "not reported from byte %d", from)
+	}
+}
