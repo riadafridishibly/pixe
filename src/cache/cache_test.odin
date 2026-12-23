@@ -306,6 +306,54 @@ schema_2_rereads_missing_dates :: proc(t: ^testing.T) {
 	close(c)
 }
 
+// A schema 3 cache stored WebPs without their orientation, so their rows are
+// out of date, thumbnails included. Other files keep theirs.
+@(test)
+schema_3_rereads_webps :: proc(t: ^testing.T) {
+	dir := temp_cache_dir("schema3")
+	defer os.remove_all(dir)
+
+	l: library.List
+	library.list_init(&l)
+	defer library.list_destroy(&l)
+	d := library.list_add_dir(&l, "/photos")
+	library.list_add(&l, d, "a.WebP", {100, 1})
+	library.list_add(&l, d, "b.jpg", {200, 2})
+	library.list_sort(&l)
+	c := open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	for id in 0 ..< 2 {
+		testing.expect(t, thumb_store(c, id, {640, 480, 1}, {1, 2, 3}))
+		put_meta(c, id, {640, 480, 1}, 0)
+	}
+	close(c)
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	testing.expect(t, exec(c.db, "PRAGMA user_version = 3;"))
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.known[0], false)
+	testing.expect_value(t, c.known[1], true)
+	testing.expect_value(t, c.taken[1], NOT_READ)
+	_, _, ok := thumb_lookup(c, 0, context.temp_allocator)
+	testing.expect(t, !ok)
+	_, _, ok = thumb_lookup(c, 1, context.temp_allocator)
+	testing.expect(t, ok)
+	put_meta(c, 0, {640, 480, 6}, 1736623695)
+	close(c)
+
+	c = open(test_options(dir))
+	if !testing.expect(t, c != nil) do return
+	load(c, &l)
+	testing.expect_value(t, c.meta[0], Meta{640, 480, 6})
+	testing.expect_value(t, c.taken[0], 1736623695)
+	close(c)
+}
+
 // A header that can't be read doesn't overwrite what a decode stored for
 // the same file; only the date is filled in.
 @(test)

@@ -252,3 +252,92 @@ webp_damaged :: proc(t: ^testing.T) {
 	defer delete(detail)
 	testing.expect_value(t, err, Error.Header)
 }
+
+// EXIF comes after the image data, as the format has it. An odd-sized chunk
+// before it checks the padding.
+@(private = "file")
+make_exif_webp :: proc(exif: []u8, flags: u8 = VP8X_EXIF, padding := 0) -> []u8 {
+	body := make([dynamic]u8, context.temp_allocator)
+	vp8x(&body, flags, 2, 1)
+	append(&body, ..image_chunk(encode([]u8{1, 2, 3, 255, 4, 5, 6, 255}, 2, 1)))
+	chunk(&body, "XXXX", make([]u8, padding + 1, context.temp_allocator))
+	chunk(&body, "EXIF", exif)
+	return riff(body[:])
+}
+
+@(test)
+webp_exif :: proc(t: ^testing.T) {
+	prefixed := make([dynamic]u8, context.temp_allocator)
+	append(&prefixed, "Exif\x00\x00")
+	append(&prefixed, ..sample_tiff())
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-webp-exif-test.webp", dir)
+	defer os.remove(path)
+	buf := make([]u8, 1 << 10)
+	defer delete(buf)
+	for exif in ([][]u8{sample_tiff(), prefixed[:]}) {
+		data := make_exif_webp(exif, padding = 4000) // the chunk is past `buf`
+		testing.expect(t, os.write_entire_file(path, data) == nil)
+		img, err, detail := image_open(path, 0, exif = true)
+		defer image_close(&img)
+		defer delete(detail)
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, img.has_exif && img.exif.has_gps)
+		testing.expect_value(t, exif_text(&img.exif.make), "SONY")
+		testing.expect_value(t, img.orientation, 1) // no tag
+		// The second buffer doesn't hold all of the EXIF either.
+		for n in ([]int{len(buf), 64}) {
+			hdr, ok, io_error := image_header(path, buf[:n])
+			testing.expect(t, ok && !io_error)
+			testing.expect_value(t, hdr, Header{2, 1, 1, exif_seconds(&img.exif)})
+			testing.expect(t, hdr.taken != 0)
+		}
+	}
+}
+
+@(test)
+webp_orientation :: proc(t: ^testing.T) {
+	// Big-endian TIFF with one IFD entry: Orientation 6.
+	tiff := []u8{'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0}
+	dir, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/pixe-webp-orientation-test.webp", dir)
+	defer os.remove(path)
+	buf: [1 << 10]u8
+	for flags in ([]u8{VP8X_EXIF, 0}) {
+		want := 6 if flags != 0 else 1 // not looked for without the flag
+		data := make_exif_webp(tiff, flags)
+		img, _, ok := open_and_decode(t, data)
+		defer image_close(&img)
+		if !ok do return
+		testing.expect(t, img.src_w == 2 && img.src_h == 1) // as stored
+		testing.expect_value(t, img.orientation, want)
+		testing.expect(t, os.write_entire_file(path, data) == nil)
+		hdr, hok, _ := image_header(path, buf[:])
+		testing.expect(t, hok)
+		testing.expect_value(t, hdr, Header{2, 1, want, 0})
+	}
+}
+
+@(test)
+webp_exif_damaged :: proc(t: ^testing.T) {
+	data := make_exif_webp(sample_tiff())
+	at, size, ok := webp_exif_block(&Tiff_Source{data = data})
+	testing.expect(t, ok)
+	testing.expect_value(t, at + size + size & 1, len(data))
+	// Cut short anywhere, or any one byte wrong: no read out of bounds.
+	for n in 0 ..= len(data) {
+		img, _, detail := webp_open_data(slice.clone(data[:n]), exif = true)
+		image_close(&img)
+		delete(detail)
+	}
+	for i in 0 ..< len(data) {
+		for v in ([]u8{0, 1, 0x7F, 0xFF}) {
+			old := data[i]
+			data[i] = v
+			img, _, detail := webp_open_data(slice.clone(data), exif = true)
+			image_close(&img)
+			delete(detail)
+			data[i] = old
+		}
+	}
+}

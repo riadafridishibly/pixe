@@ -35,7 +35,7 @@ import "core:thread"
 import "core:time"
 import "../library"
 
-SCHEMA_VERSION :: 3
+SCHEMA_VERSION :: 4
 NOT_READ :: min(i64) // in Cache.taken: the header pass hasn't read the date yet
 PRUNE_GRACE :: 24 * 60 * 60 // seconds a folder must be unused before it can be dropped
 TOUCH_INTERVAL :: 60 * 60 // seconds between marking this launch's folders as used
@@ -170,12 +170,14 @@ setup :: proc(db: Db, dir: string) -> bool {
 	if version == SCHEMA_VERSION do return exec(db, "COMMIT")
 	// Keeps the thumbnails; the header pass reads the dates of these rows
 	// again: all of them from schema 1, which had none, and those without a
-	// date from schema 2, which didn't read a HEIC's. By date rather than by
-	// name, as a HEIC may be called .jpg. If that fails, the cache starts
-	// over like any other version.
-	if version == 1 || version == 2 {
+	// date from schemas 2 and 3, which didn't read a HEIC's (2) or a WebP's.
+	// By date rather than by name, as a HEIC may be called .jpg. WebPs were
+	// also stored without their orientation, which a header read doesn't
+	// correct, so an mtime no file has makes their rows out of date. If any
+	// of that fails, the cache starts over like any other version.
+	if version >= 1 && version <= 3 {
 		upgrade := "ALTER TABLE images ADD COLUMN taken INTEGER" if version == 1 else "UPDATE images SET taken = NULL WHERE taken = 0"
-		if exec(db, fmt.ctprintf("%s; PRAGMA user_version = %d;", upgrade, SCHEMA_VERSION)) {
+		if exec(db, fmt.ctprintf("%s; UPDATE images SET mtime = -1 WHERE name LIKE '%%.webp'; PRAGMA user_version = %d;", upgrade, SCHEMA_VERSION)) {
 			return exec(db, "COMMIT")
 		}
 	}

@@ -6,10 +6,10 @@ import "core:strings"
 import "core:time"
 
 // Camera details for the info drawer, from the EXIF of a JPEG (its APP1
-// "Exif" TIFF block), a HEIC (heif.odin) or a TIFF-based RAW file: IFD0, the
-// Exif IFD and the GPS IFD. Maker notes aren't read. Sony ARW keeps IFD0 at
-// the end of the file, so RAW files are read at offsets rather than from a
-// prefix.
+// "Exif" TIFF block), a PNG, a WebP, a HEIC (heif.odin) or a TIFF-based RAW
+// file: IFD0, the Exif IFD and the GPS IFD. Maker notes aren't read. Sony ARW
+// keeps IFD0 at the end of the file, so RAW files are read at offsets rather
+// than from a prefix.
 
 Exif :: struct {
 	make, model, lens, software: Exif_Text,
