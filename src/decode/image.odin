@@ -157,7 +157,8 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 	case .Heif:
 		hdr, ok = imageio_header(path)
 		if ok {
-			m, _ := os.read_at(f, buf, 0)
+			m, herr := os.read_at(f, buf, 0)
+			if m <= 0 && herr != nil && herr != .EOF do return {}, false, true
 			e, _ := heif_exif(&Tiff_Source{data = buf[:max(m, 0)], f = f})
 			hdr.taken = exif_seconds(&e)
 		}
