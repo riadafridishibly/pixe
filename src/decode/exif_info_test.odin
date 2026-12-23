@@ -94,8 +94,8 @@ build :: proc(ifds: [][]Entry) -> []u8 {
 	return b[:]
 }
 
-@(private = "file")
-sample :: proc() -> []u8 {
+@(private)
+sample_tiff :: proc() -> []u8 {
 	// IFD0 at 8 holds 5 entries (2 + 60 + 4 = 66 bytes): the Exif IFD
 	// follows at 74, holding 7 (90 bytes), then the GPS IFD at 164.
 	ifd0 := []Entry {
@@ -125,7 +125,7 @@ sample :: proc() -> []u8 {
 
 @(test)
 exif_reads_camera_exposure_and_gps :: proc(t: ^testing.T) {
-	e, ok := exif_parse(&Tiff_Source{data = sample()})
+	e, ok := exif_parse(&Tiff_Source{data = sample_tiff()})
 	testing.expect(t, ok)
 	testing.expect_value(t, exif_text(&e.make), "SONY")
 	testing.expect_value(t, exif_text(&e.model), "ILCE-6400")
@@ -146,7 +146,7 @@ exif_reads_camera_exposure_and_gps :: proc(t: ^testing.T) {
 
 @(test)
 exif_from_jpeg_app1 :: proc(t: ^testing.T) {
-	tiff := sample()
+	tiff := sample_tiff()
 	jpeg: [dynamic]u8
 	jpeg.allocator = context.temp_allocator
 	append(&jpeg, 0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0) // a short APP0 first
@@ -167,7 +167,7 @@ exif_rejects_garbage :: proc(t: ^testing.T) {
 	_, ok := exif_parse(&Tiff_Source{data = {'I', 'I', 42, 0, 0xFF, 0xFF, 0xFF, 0x7F}})
 	testing.expect(t, !ok)
 	testing.expect(t, jpeg_exif_block({0xFF, 0xD8, 0xFF, 0xDA}) == nil)
-	short_ifd := sample()[:40] // IFD0 cut off mid-entry
+	short_ifd := sample_tiff()[:40] // IFD0 cut off mid-entry
 	_, ok = exif_parse(&Tiff_Source{data = short_ifd})
 	testing.expect(t, !ok)
 }
@@ -192,7 +192,7 @@ exif_seconds_with_and_without_offset :: proc(t: ^testing.T) {
 // date lies past the part in memory.
 @(test)
 exif_reads_past_memory_from_file :: proc(t: ^testing.T) {
-	tiff := sample()
+	tiff := sample_tiff()
 	dir, _ := os.temp_directory(context.temp_allocator)
 	path := fmt.tprintf("%s/pixe-exif-split-test.bin", dir)
 	file: [dynamic]u8
@@ -215,7 +215,7 @@ exif_reads_past_memory_from_file :: proc(t: ^testing.T) {
 // The header pass reads the date with a buffer smaller than the Exif block.
 @(test)
 exif_date_in_jpeg_header :: proc(t: ^testing.T) {
-	tiff := sample()
+	tiff := sample_tiff()
 	jpeg: [dynamic]u8
 	jpeg.allocator = context.temp_allocator
 	append(&jpeg, 0xFF, 0xD8)

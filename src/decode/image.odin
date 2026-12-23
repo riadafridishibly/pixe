@@ -122,8 +122,8 @@ image_close :: proc(img: ^Image) {
 
 // Size, orientation and date taken as jpeg_header gives them, for a JPEG, a
 // PNG, a CgBI PNG, a GIF, a WebP, a HEIC, a JPEG 2000 or a RAW file's
-// preview. The date comes from JPEG, PNG and RAW files only, a RAW's from
-// its own IFDs.
+// preview. The date comes from JPEG, PNG, HEIC and RAW files only, a RAW's
+// from its own IFDs.
 image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_error: bool) {
 	f, err := os.open(path)
 	if err != nil do return {}, false, true
@@ -154,7 +154,14 @@ image_header :: proc(path: string, buf: []u8) -> (hdr: Header, ok: bool, io_erro
 			e, _ := exif_parse(&Tiff_Source{f = f})
 			hdr.taken = exif_seconds(&e)
 		}
-	case .Heif, .Jp2, .Cgbi:
+	case .Heif:
+		hdr, ok = imageio_header(path)
+		if ok {
+			m, _ := os.read_at(f, buf, 0)
+			e, _ := heif_exif(&Tiff_Source{data = buf[:max(m, 0)], f = f})
+			hdr.taken = exif_seconds(&e)
+		}
+	case .Jp2, .Cgbi:
 		hdr, ok = imageio_header(path)
 	case .Unknown:
 	}
@@ -191,6 +198,7 @@ image_open :: proc(path: string, max_px: int, limit_px := 0, by_short := false, 
 			img, err, detail = webp_open_data(data, max_px, limit_px, by_short)
 		case:
 			img, err, detail = imageio_open_data(data, format, max_px, limit_px, by_short)
+			if err == .None && exif && format == .Heif do img.exif, img.has_exif = heif_exif(&Tiff_Source{data = img.data})
 		}
 		return
 	case .Raw:
