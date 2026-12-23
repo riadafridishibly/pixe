@@ -86,6 +86,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `--thumb-size=PTS` | Row height (default 200) |
 | `--folders` | Folder headers |
 | `--folder-view` | Start in folder view |
+| `--sort=KEY` | `name` (default), `taken` or `modified`; dates sort newest first |
 | `--full-path` | Show paths from the root |
 | `--strip-gap=PTS` | Gap between images while swiping (default 20) |
 | `--stats` | Print timings to stderr |
@@ -110,6 +111,7 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 | `+` `-` `0`, pinch | Thumbnail size |
 | `Shift`+`F` | Folder headers |
 | `b` | Folder view |
+| `s` | Sort by name, date taken, date modified (in each folder with folder headers or view) |
 | `Esc`, `Backspace`, `Cmd`+`↑` | Folder view: up a folder |
 | `Cmd`+`Backspace` / `Cmd`+`Opt`+`Backspace` | Move to Trash / delete permanently |
 | `f` | Fullscreen |

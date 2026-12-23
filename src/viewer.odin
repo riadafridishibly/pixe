@@ -139,6 +139,10 @@ Viewer :: struct {
 	start_path:    string, // a single file argument, viewable before the scan ends
 	n:             int, // images in view order
 	cur:           int, // position of the current image
+	sort_key:      library.Sort_Key,
+	dates:         [dynamic]i64, // by entry id: date taken, or the fallback once a sort needed it; see sort.odin
+	new_dates:     bool, // the header pass read dates the last sort by date taken didn't have
+	resort:        bool, // sort again as soon as nothing is moving
 	slots:         map[int]Slot, // by entry id
 	requested:     map[int]bool, // by entry id: whether the request is for the RAW file
 	raw_mode:      bool, // the JPEG | RAW switch: show RAW+JPEG pairs by their RAW file
@@ -184,7 +188,8 @@ Viewer :: struct {
 }
 
 run_viewer :: proc(opts: Options) -> bool {
-	v := Viewer{opts = opts}
+	v := Viewer{opts = opts, sort_key = opts.sort}
+	defer delete(v.dates)
 	view_reset(&v)
 	grid_init(&v)
 	// The walk starts first and runs while the window and GPU come up.
@@ -325,6 +330,7 @@ run_viewer :: proc(opts: Options) -> bool {
 		watchdog_mark(wd, .Results)
 		process_results(&v)
 		apply_headers(&v)
+		if v.resort && v.state == .Idle && !overlay_open(&v) do resort(&v)
 		gif_player_sync(&v)
 		gif_player_step(&v)
 		watchdog_mark(wd, .Animate)
@@ -425,6 +431,24 @@ poll_scan :: proc(v: ^Viewer) {
 	v.scanning = false
 	v.list = &v.scan.list
 	v.n = library.list_len(v.list)
+	resize(&v.grid.aspects, len(v.list.entries))
+	clear(&v.dates)
+	resize(&v.dates, len(v.list.entries))
+	if c := v.cache; c != nil {
+		// Before the first layout, so known images never show as squares, and
+		// before another sort: it needs the list in path order.
+		cache.load(c, v.list)
+		for m, id in c.meta {
+			if !c.known[id] do continue
+			if c.taken[id] != cache.NOT_READ do v.dates[id] = c.taken[id]
+			if m.w <= 0 || m.h <= 0 || known_aspect(v, id) != 0 do continue
+			aspect := f32(m.w) / f32(m.h)
+			if gfx.swaps_axes(int(m.orientation)) do aspect = 1 / aspect
+			v.grid.aspects[id] = aspect
+		}
+	}
+	v.cur = 0
+	apply_sort(v)
 	v.cur = pos_of(v, v.scan.start_id) if v.scan.start_id >= 0 else 0
 	reopen, reselected := false, false
 	if v.reselect != "" {
@@ -451,18 +475,7 @@ poll_scan :: proc(v: ^Viewer) {
 	if v.mode == .Image do refresh_neighbors(v)
 	set_title(v)
 	palette_refresh(v)
-	resize(&v.grid.aspects, len(v.list.entries))
-	if c := v.cache; c != nil {
-		// Before the first layout, so known images never show as squares.
-		cache.load(c, v.list)
-		for m, id in c.meta {
-			if !c.known[id] || m.w <= 0 || m.h <= 0 || known_aspect(v, id) != 0 do continue
-			aspect := f32(m.w) / f32(m.h)
-			if gfx.swaps_axes(int(m.orientation)) do aspect = 1 / aspect
-			v.grid.aspects[id] = aspect
-		}
-	}
-	if v.n > 1 do headers_start(&v.headers, v.list, v.cur, v.loader.wake_type, v.cache, v.opts.stats)
+	if v.n > 1 do headers_start(&v.headers, v.list, id_at(v, v.cur), v.loader.wake_type, v.cache, v.opts.stats)
 	if reopen {
 		enter_image(v, v.cur)
 	} else if reselected && v.mode == .Grid {
@@ -512,6 +525,7 @@ rescan :: proc(v: ^Viewer) {
 	v.scanning = true
 	v.list = nil
 	v.n, v.cur = 0, 0
+	v.new_dates, v.resort = false, false
 	v.title_at = {}
 	v.dirty = true
 }
@@ -826,7 +840,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
 	for r in v.opts.remotes do remote.set_preview_center((^remote.Conn)(r), v.cur, v.n, KEEP_RADIUS)
-	headers_set_center(&v.headers, v.cur)
+	headers_set_center(&v.headers, id_at(v, v.cur))
 	for d in PREFETCH_ORDER {
 		pos := wrap(v, v.cur + d)
 		id := id_at(v, pos)

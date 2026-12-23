@@ -34,6 +34,8 @@ options:
   --thumb-size=PTS  thumbnail row height (default 200)
   --folders         group thumbnails by folder, with a header for each
   --folder-view     browse one folder at a time, its subfolders as tiles (B)
+  --sort=KEY        name, taken or modified (S); dates sort newest first, and
+                    within each folder with --folders or --folder-view
   --full-path       start folder paths at the root, not at the opened folder
   --stats           print scan, decode and frame timing to stderr
 
@@ -61,6 +63,7 @@ Options :: struct {
 	thumb_size:   f32,
 	folders:      bool,
 	folder_view:  bool,
+	sort:         library.Sort_Key,
 	full_path:    bool,
 	inputs:       [dynamic]string, // local
 	remotes:      [dynamic]^library.Remote, // host:path inputs
@@ -103,6 +106,13 @@ main :: proc() {
 			opts.folders = true
 		case arg == "--folder-view":
 			opts.folder_view = true
+		case strings.has_prefix(arg, "--sort="):
+			switch arg[len("--sort="):] {
+			case "name": opts.sort = .Name
+			case "taken": opts.sort = .Taken
+			case "modified": opts.sort = .Modified
+			case: bad_option(arg)
+			}
 		case arg == "--full-path":
 			opts.full_path = true
 		case arg == "--no-cache":
