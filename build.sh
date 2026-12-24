@@ -19,6 +19,9 @@
 # zig for remote folders (optional). On macOS:
 #   brew install odin sdl3 jpeg-turbo libpng webp little-cms2 zig
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# On Linux also glslc (shaderc), SDL3 3.4 or newer and libjpeg-turbo 3 or newer,
+# which stable distributions may not have yet; tools/linux/Dockerfile lists
+# Debian's packages.
 # Set PIXE_PREFIX to use libraries from another prefix (e.g. a local build on Linux).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -178,6 +181,24 @@ if [[ ! -f $stb || $stb_src -nt $stb ]]; then
 	step stb ar rcs "$stb" build/stb/stb_image_resize2.o
 else
 	say "stb: up to date"
+fi
+
+if [[ $(uname) != Darwin ]]; then
+	# Odin's vendor:stb, which draws the text, comes without its libraries on
+	# Linux; Odin ships the script that builds them into its own folder.
+	if [[ ! -f $(odin root)/vendor/stb/lib/stb_truetype.a ]]; then
+		step "odin stb" sh "$(odin root)/vendor/stb/src/build_stb.sh" unix
+	fi
+	# The shaders, as SPIR-V for Vulkan. macOS uses quad.metal instead.
+	mkdir -p build/shaders
+	for entry in vs_main fs_main fs_color fs_round; do
+		stage=fragment
+		[[ $entry == vs_* ]] && stage=vertex
+		spv=build/shaders/$entry.spv
+		if [[ ! -f $spv || src/gfx/quad.hlsl -nt $spv ]]; then
+			step "shader $entry" glslc -O -x hlsl -fshader-stage=$stage -fentry-point=$entry src/gfx/quad.hlsl -o "$spv"
+		fi
+	done
 fi
 
 if [[ $mode == test ]]; then

@@ -19,6 +19,10 @@ import "platform"
 STALL_AFTER :: 2 * time.Second
 INPUT_RING :: 64
 
+// Only the macOS report uses these.
+_ :: os
+_ :: strings
+
 Loop_Stage :: enum u8 {
 	Wait,
 	Events,

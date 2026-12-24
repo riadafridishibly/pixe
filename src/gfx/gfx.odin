@@ -5,9 +5,21 @@ import "core:math/bits"
 import SDL "vendor:sdl3"
 import "../color"
 
-// Metal only for now. SPIR-V (Vulkan) and DXIL (D3D12) come later, compiled
-// offline from the same shader source.
-QUAD_MSL :: #load("quad.metal")
+// Metal compiles quad.metal at startup. Elsewhere build.sh compiles quad.hlsl
+// to SPIR-V, one file per entry point; DXIL (D3D12) comes later.
+when ODIN_OS == .Darwin {
+	SHADER_FORMAT :: SDL.GPUShaderFormat{.MSL}
+	VS_MAIN :: #load("quad.metal")
+	FS_MAIN :: VS_MAIN
+	FS_COLOR :: VS_MAIN
+	FS_ROUND :: VS_MAIN
+} else {
+	SHADER_FORMAT :: SDL.GPUShaderFormat{.SPIRV}
+	VS_MAIN :: #load("../../build/shaders/vs_main.spv")
+	FS_MAIN :: #load("../../build/shaders/fs_main.spv")
+	FS_COLOR :: #load("../../build/shaders/fs_color.spv")
+	FS_ROUND :: #load("../../build/shaders/fs_round.spv")
+}
 
 Renderer :: struct {
 	device:   ^SDL.GPUDevice,
@@ -80,7 +92,7 @@ swaps_axes :: proc(orientation: int) -> bool {
 
 init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 	r.window = window
-	r.device = SDL.CreateGPUDevice({.MSL}, ODIN_DEBUG, nil)
+	r.device = SDL.CreateGPUDevice(SHADER_FORMAT, ODIN_DEBUG, nil)
 	if r.device == nil {
 		log.errorf("CreateGPUDevice: %s", SDL.GetError())
 		return false
@@ -92,36 +104,36 @@ init :: proc(r: ^Renderer, window: ^SDL.Window) -> bool {
 	_ = SDL.SetGPUSwapchainParameters(r.device, window, .SDR, .VSYNC)
 
 	vs := SDL.CreateGPUShader(r.device, {
-		code_size           = len(QUAD_MSL),
-		code                = raw_data(QUAD_MSL),
+		code_size           = len(VS_MAIN),
+		code                = raw_data(VS_MAIN),
 		entrypoint          = "vs_main",
-		format              = {.MSL},
+		format              = SHADER_FORMAT,
 		stage               = .VERTEX,
 		num_uniform_buffers = 1,
 	})
 	fs := SDL.CreateGPUShader(r.device, {
-		code_size           = len(QUAD_MSL),
-		code                = raw_data(QUAD_MSL),
+		code_size           = len(FS_MAIN),
+		code                = raw_data(FS_MAIN),
 		entrypoint          = "fs_main",
-		format              = {.MSL},
+		format              = SHADER_FORMAT,
 		stage               = .FRAGMENT,
 		num_samplers        = 1,
 		num_uniform_buffers = 1,
 	})
 	fs_color := SDL.CreateGPUShader(r.device, {
-		code_size           = len(QUAD_MSL),
-		code                = raw_data(QUAD_MSL),
+		code_size           = len(FS_COLOR),
+		code                = raw_data(FS_COLOR),
 		entrypoint          = "fs_color",
-		format              = {.MSL},
+		format              = SHADER_FORMAT,
 		stage               = .FRAGMENT,
 		num_samplers        = 1,
 		num_uniform_buffers = 2,
 	})
 	fs_round := SDL.CreateGPUShader(r.device, {
-		code_size           = len(QUAD_MSL),
-		code                = raw_data(QUAD_MSL),
+		code_size           = len(FS_ROUND),
+		code                = raw_data(FS_ROUND),
 		entrypoint          = "fs_round",
-		format              = {.MSL},
+		format              = SHADER_FORMAT,
 		stage               = .FRAGMENT,
 		num_uniform_buffers = 1,
 	})
@@ -223,13 +235,20 @@ staging_release :: proc(device: ^SDL.GPUDevice, s: ^Staging) {
 	s^ = {}
 }
 
-// Copies staged pixels into a new texture and builds the full mip chain, so
+// Down to where the shorter side is 1 pixel: SDL_GPU halves both sides per
+// level without stopping at 1, and Vulkan doesn't allow a level of size 0.
+@(private)
+mip_levels :: proc(w, h: int) -> u32 {
+	return u32(bits.log2(uint(min(w, h)))) + 1
+}
+
+// Copies staged pixels into a new texture and builds its mip chain, so
 // the image stays clean when drawn smaller than its decoded size. Consumes
 // the staging buffer. Main thread only.
 texture_from_staging :: proc(r: ^Renderer, s: ^Staging) -> (tex: Texture, ok: bool) {
 	defer staging_release(r.device, s)
 	w, h := s.w, s.h
-	levels := u32(bits.log2(uint(max(w, h)))) + 1
+	levels := mip_levels(w, h)
 	handle := SDL.CreateGPUTexture(r.device, {
 		type                 = .D2,
 		format               = .R8G8B8A8_UNORM,
@@ -253,7 +272,7 @@ texture_from_staging :: proc(r: ^Renderer, s: ^Staging) -> (tex: Texture, ok: bo
 }
 
 // An empty RGBA8 texture, filled with texture_upload; with `mips`, with a
-// full mip chain, filled with texture_update.
+// mip chain, filled with texture_update.
 texture_create :: proc(r: ^Renderer, w, h: int, mips := false) -> (tex: Texture, ok: bool) {
 	handle := SDL.CreateGPUTexture(r.device, {
 		type                 = .D2,
@@ -262,7 +281,7 @@ texture_create :: proc(r: ^Renderer, w, h: int, mips := false) -> (tex: Texture,
 		width                = u32(w),
 		height               = u32(h),
 		layer_count_or_depth = 1,
-		num_levels           = u32(bits.log2(uint(max(w, h)))) + 1 if mips else 1,
+		num_levels           = mip_levels(w, h) if mips else 1,
 	})
 	if handle == nil {
 		log.errorf("CreateGPUTexture %dx%d: %s", w, h, SDL.GetError())
@@ -300,7 +319,7 @@ texture_update :: proc(r: ^Renderer, tex: Texture, s: ^Staging, x, y: int) -> bo
 		x = u32(x), y = u32(y), w = u32(s.w), h = u32(s.h), d = 1,
 	}, false)
 	SDL.EndGPUCopyPass(cp)
-	if max(tex.w, tex.h) > 1 do SDL.GenerateMipmapsForGPUTexture(cmd, tex.handle)
+	if mip_levels(tex.w, tex.h) > 1 do SDL.GenerateMipmapsForGPUTexture(cmd, tex.handle)
 	return SDL.SubmitGPUCommandBuffer(cmd)
 }
 
