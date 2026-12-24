@@ -66,8 +66,8 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
 name = "flashraw"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
@@ -80,8 +80,8 @@ dependencies = [
 
 [[package]]
 name = "flashraw-camera-db"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "serde",
  "serde_json",
@@ -89,8 +89,8 @@ dependencies = [
 
 [[package]]
 name = "flashraw-capi"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "flashraw",
  "memmap2",
@@ -99,8 +99,8 @@ dependencies = [
 
 [[package]]
 name = "flashraw-codecs"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "flashraw-core",
  "jxl-oxide",
@@ -112,8 +112,8 @@ dependencies = [
 
 [[package]]
 name = "flashraw-core"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "libc",
  "rayon",
@@ -123,8 +123,8 @@ dependencies = [
 
 [[package]]
 name = "flashraw-formats"
-version = "0.5.3"
-source = "git+https://github.com/ybouane/flashraw?rev=5901af3ec8c5348d7c4d0114e44d70fb1b8276f4#5901af3ec8c5348d7c4d0114e44d70fb1b8276f4"
+version = "0.7.1"
+source = "git+https://github.com/ybouane/flashraw?rev=cd5e014cad007b836aeccac42a05d99326ee13e3#cd5e014cad007b836aeccac42a05d99326ee13e3"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
