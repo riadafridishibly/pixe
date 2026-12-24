@@ -376,7 +376,8 @@ request_full_size :: proc(v: ^Viewer) {
 	s.full = .Requested
 	s.developing = develop
 	// The file the slot shows, which the switch may have just moved away from.
-	loader_request(&v.loader, file_of(v, id, s.raw), id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop, adjust = v.adjust)
+	path := file_of(v, id, s.raw)
+	loader_request(image_loader(v, path), path, id, -1 if v.scanning else v.cur, 0, raw = s.raw, develop = develop, adjust = v.adjust)
 }
 
 // The current image's shape or full size changed (developed, or the other
