@@ -80,6 +80,7 @@ Loader :: struct {
 	// Takes the waiting job nearest to `center` rather than the oldest one.
 	// Set before the first request.
 	nearest:   bool,
+	back:      bool, // atomic: the last move was to the previous image, so that side goes first
 	waiting:   [dynamic]^Job, // under mutex; only used with `nearest`
 }
 
@@ -123,6 +124,7 @@ loader_set_thumb_range :: proc(l: ^Loader, lo, hi: int) {
 
 // Lets queued jobs that are no longer near `center` be skipped.
 loader_set_center :: proc(l: ^Loader, center, count, radius: int) {
+	if center != l.center do sync.atomic_store(&l.back, count > 0 && center == (l.center - 1 + count) % count)
 	l.count, l.radius = count, radius
 	sync.atomic_store(&l.center, center)
 }
@@ -213,10 +215,13 @@ run_nearest :: proc(task: thread.Task) {
 	task := task
 	{
 		sync.guard(&l.mutex)
-		// The newest among equals: when moving, that's the image ahead, not
-		// the one just passed.
+		// Of two equally near, the one ahead.
+		rank :: proc(l: ^Loader, job: ^Job) -> int {
+			o := offset(l, job)
+			return 2 * abs(o) + int((o < 0) != sync.atomic_load(&l.back))
+		}
 		best := 0
-		for job, i in l.waiting do if distance(l, job) <= distance(l, l.waiting[best]) do best = i
+		for job, i in l.waiting do if rank(l, job) < rank(l, l.waiting[best]) do best = i
 		task.data = l.waiting[best]
 		ordered_remove(&l.waiting, best)
 	}
@@ -258,16 +263,16 @@ is_stale :: proc(l: ^Loader, job: ^Job) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
 	if job.pos < 0 do return false
 	if job.thumb do return job.pos < sync.atomic_load(&l.thumb_lo) || job.pos > sync.atomic_load(&l.thumb_hi)
-	return l.radius > 0 && distance(l, job) > l.radius
+	return l.radius > 0 && abs(offset(l, job)) > l.radius
 }
 
-// How many images the job's is from the center, circularly; 0 for a job
+// Signed circular distance of the job's image from the center; 0 for a job
 // without a position.
 @(private = "file")
-distance :: proc(l: ^Loader, job: ^Job) -> int {
+offset :: proc(l: ^Loader, job: ^Job) -> int {
 	if job.pos < 0 || l.count == 0 do return 0
 	d := ((job.pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
-	return min(d, l.count - d)
+	return d - l.count if d > l.count / 2 else d
 }
 
 @(private = "file")
