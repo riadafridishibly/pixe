@@ -34,8 +34,14 @@ float4 fs_main(VOut i) : SV_Target0 {
     return tex.Sample(smp, i.uv) * tint;
 }
 
-cbuffer Color : register(b1, space3) {
+// SDL_GPU binds only 4096 bytes of a uniform buffer in Vulkan, which lut
+// fills, so rows goes with the tint.
+cbuffer Color : register(b0, space3) {
+    float4 color_tint;
     float4 rows[3];
+};
+
+cbuffer Curve : register(b1, space3) {
     float4 lut[256];
 };
 
@@ -52,7 +58,7 @@ float4 fs_color(VOut i) : SV_Target0 {
                         lerp(lut[n.g].g, lut[n.g + 1].g, f.g),
                         lerp(lut[n.b].b, lut[n.b + 1].b, f.b));
     float3 o = saturate(float3(dot(rows[0].xyz, lin), dot(rows[1].xyz, lin), dot(rows[2].xyz, lin)));
-    return float4(encode(o.r), encode(o.g), encode(o.b), c.a) * tint;
+    return float4(encode(o.r), encode(o.g), encode(o.b), c.a) * color_tint;
 }
 
 cbuffer Round : register(b0, space3) {

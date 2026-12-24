@@ -235,11 +235,13 @@ staging_release :: proc(device: ^SDL.GPUDevice, s: ^Staging) {
 	s^ = {}
 }
 
-// Down to where the shorter side is 1 pixel: SDL_GPU halves both sides per
-// level without stopping at 1, and Vulkan doesn't allow a level of size 0.
+// Down to 1x1, but outside macOS only to where the shorter side is 1 pixel:
+// SDL_GPU halves both sides per level without stopping at 1, and Vulkan
+// doesn't allow a level of size 0.
 @(private)
 mip_levels :: proc(w, h: int) -> u32 {
-	return u32(bits.log2(uint(min(w, h)))) + 1
+	side := max(w, h) when ODIN_OS == .Darwin else min(w, h)
+	return u32(bits.log2(uint(side))) + 1
 }
 
 // Copies staged pixels into a new texture and builds its mip chain, so
@@ -361,10 +363,16 @@ draw_quad_uv :: proc(r: ^Renderer, tex: Texture, rect: Rect, uv: UV_Basis, tint:
 		r.bound = want
 	}
 	u := [3][4]f32{rect, {uv.origin.x, uv.origin.y, uv.axis_x.x, uv.axis_x.y}, {uv.axis_y.x, uv.axis_y.y, 0, 0}}
-	tint := tint
 	SDL.PushGPUVertexUniformData(r.cmd, 0, &u, size_of(u))
-	SDL.PushGPUFragmentUniformData(r.cmd, 0, &tint, size_of(tint))
-	if xf != nil do SDL.PushGPUFragmentUniformData(r.cmd, 1, xf, size_of(color.Transform))
+	if xf != nil {
+		#assert(size_of(xf.lut) <= 4096) // all SDL_GPU binds of a uniform buffer in Vulkan
+		f := [4][4]f32{tint, xf.rows[0], xf.rows[1], xf.rows[2]}
+		SDL.PushGPUFragmentUniformData(r.cmd, 0, &f, size_of(f))
+		SDL.PushGPUFragmentUniformData(r.cmd, 1, &xf.lut, size_of(xf.lut))
+	} else {
+		tint := tint
+		SDL.PushGPUFragmentUniformData(r.cmd, 0, &tint, size_of(tint))
+	}
 	binding := SDL.GPUTextureSamplerBinding{texture = tex.handle, sampler = r.sampler}
 	SDL.BindGPUFragmentSamplers(r.pass, 0, &binding, 1)
 	SDL.DrawGPUPrimitives(r.pass, 4, 1, 0, 0)
