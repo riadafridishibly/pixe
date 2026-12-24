@@ -26,6 +26,7 @@ import SDL "vendor:sdl3"
 // textures are kept by entry id, which survives the list being re-sorted when
 // the scan finishes.
 
+HEIC_WORKERS :: 2 // 1 opens a HEIC a little faster, more keep up better with a held key (#100)
 KEEP_RADIUS :: 4 // textures kept on each side of the current image
 PREFETCH_ORDER :: [?]int{0, 1, -1, 2, -2, 3, -3}
 PLACEHOLDER_RADIUS :: 16 // cached thumbnails loaded on each side, to draw until the images are decoded
@@ -152,6 +153,7 @@ Viewer :: struct {
 	title_at:      time.Tick,
 	loader:        Loader,
 	thumb_loader:  Loader, // placeholders for image mode, which would wait behind the decodes in `loader`
+	heic_loader:   Loader, // HEICs in image mode: they share one hardware decoder, so many at once delay the current one
 	headers:       Headers,
 	cache:         ^cache.Cache, // nil without the disk cache
 	results:       [dynamic]Decode_Result,
@@ -284,10 +286,13 @@ run_viewer :: proc(opts: Options) -> bool {
 	v.loader.cache = v.cache
 	loader_init(&v.thumb_loader, 1, v.loader.wake_type, v.r.device)
 	v.thumb_loader.cache = v.cache
+	loader_init(&v.heic_loader, HEIC_WORKERS, v.loader.wake_type, v.r.device)
+	v.heic_loader.nearest = true
 	defer {
 		gif_player_stop(&v) // a decode task still running frees it in loader_destroy
 		loader_destroy(&v.loader)
 		loader_destroy(&v.thumb_loader)
+		loader_destroy(&v.heic_loader)
 		gif_inbox_destroy(&v)
 		grid_destroy(&v) // before gfx.destroy: thumbnails are GPU textures
 		for _, &s in v.slots do slot_destroy(&v, &s)
@@ -522,6 +527,7 @@ rescan :: proc(v: ^Viewer) {
 	clear(&v.results)
 	loader_restart(&v.loader)
 	loader_restart(&v.thumb_loader)
+	loader_restart(&v.heic_loader)
 	cache.unload(v.cache)
 	for _, &s in v.slots do slot_destroy(v, &s)
 	clear(&v.slots)
@@ -853,6 +859,7 @@ go :: proc(v: ^Viewer, dir: int) {
 refresh_neighbors :: proc(v: ^Viewer) {
 	if v.n == 0 do return
 	loader_set_center(&v.loader, v.cur, v.n, KEEP_RADIUS)
+	loader_set_center(&v.heic_loader, v.cur, v.n, KEEP_RADIUS)
 	for r in v.opts.remotes do remote.set_preview_center((^remote.Conn)(r), v.cur, v.n, KEEP_RADIUS)
 	headers_set_center(&v.headers, id_at(v, v.cur))
 	request_placeholders(v)
@@ -874,7 +881,7 @@ refresh_neighbors :: proc(v: ^Viewer) {
 			delete(path)
 			continue
 		}
-		loader_request(&v.loader, path, id, -1 if v.scanning else pos, v.display_px, raw = raw)
+		loader_request(image_loader(v, path), path, id, -1 if v.scanning else pos, v.display_px, raw = raw)
 	}
 	far := make([dynamic]int, context.temp_allocator)
 	for id in v.slots do if abs(rel(v, pos_of(v, id))) > KEEP_RADIUS do append(&far, id)
@@ -883,6 +890,11 @@ refresh_neighbors :: proc(v: ^Viewer) {
 		slot_destroy(v, &s)
 	}
 	drop_far_full_size(v)
+}
+
+// The loader for decoding a file to show in image mode.
+image_loader :: proc(v: ^Viewer, path: string) -> ^Loader {
+	return &v.heic_loader if library.is_heic(path) else &v.loader
 }
 
 // Loads the disk cache's thumbnails around the current image, which
@@ -913,6 +925,7 @@ request_placeholders :: proc(v: ^Viewer) {
 process_results :: proc(v: ^Viewer) {
 	loader_drain(&v.loader, &v.results)
 	loader_drain(&v.thumb_loader, &v.results)
+	loader_drain(&v.heic_loader, &v.results)
 	budget := UPLOAD_BUDGET
 	skipped := false
 	defer if skipped && v.mode == .Image do refresh_neighbors(v) // re-request any we came back to

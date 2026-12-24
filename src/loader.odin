@@ -12,9 +12,9 @@ import SDL "vendor:sdl3"
 
 // Decodes on a worker pool and hands finished images to the main thread,
 // which owns the GPU. With a device, workers decode straight into a GPU
-// staging buffer; without one (the bench), into a heap buffer. Phase 0 keeps
-// it simple: FIFO queue, requests issued nearest-first, stale results dropped
-// on arrival.
+// staging buffer; without one (the bench), into a heap buffer. The queue is
+// FIFO, with requests issued nearest-first, unless `nearest` is set. Stale
+// results are dropped on arrival.
 
 Decode_Result :: struct {
 	id:            int, // library entry id
@@ -76,6 +76,12 @@ Loader :: struct {
 	// skipped. Both atomic.
 	thumb_lo:  int,
 	thumb_hi:  int,
+
+	// Takes the waiting job nearest to `center` rather than the oldest one.
+	// Set before the first request.
+	nearest:   bool,
+	back:      bool, // atomic: the last move was to the previous image, so that side goes first
+	waiting:   [dynamic]^Job, // under mutex; only used with `nearest`
 }
 
 // Whether a disk thumbnail may be made from the original here. A thumbnail
@@ -118,6 +124,7 @@ loader_set_thumb_range :: proc(l: ^Loader, lo, hi: int) {
 
 // Lets queued jobs that are no longer near `center` be skipped.
 loader_set_center :: proc(l: ^Loader, center, count, radius: int) {
+	if center != l.center do sync.atomic_store(&l.back, count > 0 && center == (l.center - 1 + count) % count)
 	l.count, l.radius = count, radius
 	sync.atomic_store(&l.center, center)
 }
@@ -128,16 +135,18 @@ loader_destroy :: proc(l: ^Loader) {
 	thread.pool_destroy(&l.pool)
 	for &r in l.done do result_destroy(l, &r)
 	delete(l.done)
+	delete(l.waiting)
 }
 
 // Drops every queued job and finished result, and waits for the ones
 // running, for a new list whose ids mean other images.
 loader_restart :: proc(l: ^Loader) {
-	threads, wake_type, device, c := len(l.pool.threads), l.wake_type, l.device, l.cache
+	threads, wake_type, device, c, nearest := len(l.pool.threads), l.wake_type, l.device, l.cache, l.nearest
 	loader_destroy(l)
 	l^ = {}
 	loader_init(l, threads, wake_type, device)
 	l.cache = c
+	l.nearest = nearest
 }
 
 // Queues a decode of entry `id`, which sits at `pos` in the view order; a
@@ -153,6 +162,15 @@ loader_restart :: proc(l: ^Loader) {
 loader_request :: proc(l: ^Loader, path: string, id, pos: int, max_px: int, thumb := false, disk := false, raw := false, develop := false, adjust := decode.Adjustments{}, cache_only := Cache_Only.No) {
 	job := new(Job)
 	job^ = {loader = l, path = path, id = id, pos = pos, max_px = max_px, thumb = thumb, disk = disk && l.cache != nil, raw = raw, develop = develop, adjust = adjust, cache_only = cache_only}
+	if l.nearest {
+		// One task per job, but the task picks its job when it runs.
+		{
+			sync.guard(&l.mutex)
+			append(&l.waiting, job)
+		}
+		thread.pool_add_task(&l.pool, context.allocator, run_nearest, l, id)
+		return
+	}
 	thread.pool_add_task(&l.pool, context.allocator, run_job, job, id)
 }
 
@@ -192,6 +210,25 @@ loader_drain :: proc(l: ^Loader, out: ^[dynamic]Decode_Result) {
 }
 
 @(private = "file")
+run_nearest :: proc(task: thread.Task) {
+	l := (^Loader)(task.data)
+	task := task
+	{
+		sync.guard(&l.mutex)
+		// Of two equally near, the one ahead.
+		rank :: proc(l: ^Loader, job: ^Job) -> int {
+			o := offset(l, job)
+			return 2 * abs(o) + int((o < 0) != sync.atomic_load(&l.back))
+		}
+		best := 0
+		for job, i in l.waiting do if rank(l, job) < rank(l, l.waiting[best]) do best = i
+		task.data = l.waiting[best]
+		ordered_remove(&l.waiting, best)
+	}
+	run_job(task)
+}
+
+@(private = "file")
 run_job :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
 	defer {
@@ -226,9 +263,16 @@ is_stale :: proc(l: ^Loader, job: ^Job) -> bool {
 	if sync.atomic_load(&l.quitting) do return true
 	if job.pos < 0 do return false
 	if job.thumb do return job.pos < sync.atomic_load(&l.thumb_lo) || job.pos > sync.atomic_load(&l.thumb_hi)
-	if l.radius <= 0 || l.count == 0 do return false
+	return l.radius > 0 && abs(offset(l, job)) > l.radius
+}
+
+// Signed circular distance of the job's image from the center; 0 for a job
+// without a position.
+@(private = "file")
+offset :: proc(l: ^Loader, job: ^Job) -> int {
+	if job.pos < 0 || l.count == 0 do return 0
 	d := ((job.pos - sync.atomic_load(&l.center)) % l.count + l.count) % l.count
-	return min(d, l.count - d) > l.radius
+	return d - l.count if d > l.count / 2 else d
 }
 
 @(private = "file")

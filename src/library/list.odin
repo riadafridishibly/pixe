@@ -78,6 +78,11 @@ is_imageio :: proc(name: string) -> bool {
 	return ok && kind in IMAGEIO_KINDS
 }
 
+is_heic :: proc(name: string) -> bool {
+	kind, ok := kind_of(name)
+	return ok && kind == .Heic
+}
+
 is_jpeg :: proc(name: string) -> bool {
 	kind, ok := kind_of(name)
 	return ok && kind == .Jpeg
