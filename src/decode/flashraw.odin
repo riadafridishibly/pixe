@@ -25,7 +25,8 @@ Fr_Rect :: struct {
 }
 
 // flashraw_decode_options, size-versioned: flashraw_decode_options_init sets
-// `size` and the defaults.
+// `size` and the defaults. It writes the whole C struct, so a field missing at
+// the end here is a write past the end of ours.
 @(private)
 Fr_Decode_Options :: struct {
 	size:                      u32,
@@ -61,6 +62,19 @@ Fr_Decode_Options :: struct {
 	luma_noise_reduction:      f32,
 	chroma_noise_reduction:    f32,
 	tone:                      i32,
+	reserved2:                 u32,
+	apply_gain_table_map:      i32,
+	reserved3:                 u32,
+	lens_correction:           u32,
+	lens_crop:                 i32,
+	lens_resampling:           i32,
+	lens_distortion_strength:  f32,
+	lens_aberration_strength:  f32,
+	lens_vignetting_strength:  f32,
+	allow_software_gpu:        u32,
+	lens_policy:               i32,
+	max_output_pixels:         u64,
+	max_memory:                u64,
 }
 
 @(private) FR_OK :: 0
@@ -115,7 +129,8 @@ Adjustments :: struct {
 }
 
 // Demosaics and color-converts a RAW file's sensor data with flashraw's
-// defaults (as-shot white balance, its standard tone curve) changed by
+// defaults (as-shot white balance, its standard tone curve, or the gain table
+// map and tone curve of a DNG that has them) changed by
 // `adjust`, cropped to the camera's default crop. Uses all cores. Fails with
 // .Too_Large when the longer side would exceed `limit_px` (0 = no limit).
 // `detail` is as for jpeg_open.
@@ -160,7 +175,7 @@ developed_free :: proc(d: ^Developed) {
 	d^ = {}
 }
 
-// flashraw's version string, e.g. "0.5.3".
+// flashraw's version string, e.g. "0.7.1".
 raw_library_version :: proc() -> string {
 	return string(flashraw_version())
 }
