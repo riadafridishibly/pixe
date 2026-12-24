@@ -9,7 +9,7 @@ A fast, GPU-accelerated image viewer, written in [Odin](https://odin-lang.org).
 </div>
 
 > [!NOTE]
-> Early and in active development. macOS only for now; Linux and Windows are planned ([#27](https://github.com/riadafridishibly/pixe/issues/27)). No releases yet: build from source.
+> Early and in active development. macOS for now. Linux builds and runs, but isn't finished ([below](#linux)); Windows is planned ([#27](https://github.com/riadafridishibly/pixe/issues/27)). No releases yet: build from source.
 
 ## Why
 
@@ -59,6 +59,10 @@ cd pixe
 - Update: `git pull && ./build.sh install`
 - Uninstall: `pixe --clean-cache && ./build.sh uninstall`
 - Won't start after `brew upgrade`? Run `./build.sh install` again.
+
+### Linux
+
+`./build.sh` works there too, with SDL 3.4+, libjpeg-turbo 3+ and `glslc`. [`tools/linux/Dockerfile`](tools/linux/Dockerfile) lists the Debian sid packages. Missing so far: trash, HEIC, trackpad swipes, and Ctrl in place of `Cmd` (use Super).
 
 ## Usage
 
@@ -156,9 +160,10 @@ Remote folders need a Linux host (x86-64 or ARM64) and a pixe built with zig. Se
 ./build.sh run ~/Pictures   # build and run
 ./build.sh --parallel run   # faster build, less optimized
 ./build.sh -v               # verbose
+tools/linux/run.sh ./build.sh test   # in a Linux container
 ```
 
-Built on SDL3 and SDL_GPU (Metal), libjpeg-turbo, libpng, libwebp, lcms2, ImageIO, [flashraw](https://github.com/ybouane/flashraw) for RAW, SQLite and [Clay](https://github.com/nicbarker/clay). GIF decoding is our own. Design notes and benchmarks: [#27](https://github.com/riadafridishibly/pixe/issues/27).
+Built on SDL3 and SDL_GPU (Metal, Vulkan), libjpeg-turbo, libpng, libwebp, lcms2, ImageIO, [flashraw](https://github.com/ybouane/flashraw) for RAW, SQLite and [Clay](https://github.com/nicbarker/clay). GIF decoding is our own. Design notes and benchmarks: [#27](https://github.com/riadafridishibly/pixe/issues/27).
 
 v2 is a rewrite in Odin. The original Swift/Metal version is on [`main`](https://github.com/riadafridishibly/pixe/tree/main).
 
